@@ -2,6 +2,8 @@
 # Cross-builds q512d, q512-miner and q512-wallet for Windows x64 (static)
 # and packages them as <outdir>/q512-win64-<shortsha>.zip.
 # Usage: Q512_WIN_DEPS=/path/to/prefix contrib/windows/build-win64.sh <builddir> <outdir> [extra cmake args]
+# Pass -DQ512_ENABLE_PROVISIONAL_MAINNET=ON to produce a *-devtest.zip
+# with --development-allow-provisional-mainnet baked into start-node.bat.
 set -euo pipefail
 : "${Q512_WIN_DEPS:?set Q512_WIN_DEPS (see build-deps.sh)}"
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -16,12 +18,23 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
 ninja -C "$BUILD" q512d q512-miner q512-wallet
 SHA="$(git -C "$SRC" rev-parse --short HEAD)"
 NAME="q512-win64-$SHA"
+DEVTEST=0
+ARCHIVE="$NAME"
+for arg in "$@"; do
+  if [[ "$arg" == *Q512_ENABLE_PROVISIONAL_MAINNET=ON* ]]; then
+    DEVTEST=1
+    ARCHIVE="$NAME-devtest"
+  fi
+done
 STAGE="$(mktemp -d)/$NAME"
 mkdir -p "$STAGE" "$OUT"
 for exe in q512d q512-miner q512-wallet; do
   x86_64-w64-mingw32-strip -o "$STAGE/$exe.exe" "$BUILD/$exe.exe"
 done
 cp "$SRC"/contrib/windows/package/* "$STAGE/"
+if [[ "$DEVTEST" -eq 1 ]]; then
+  "$SRC/contrib/package-devtest-overlay.sh" "$STAGE" windows
+fi
 (cd "$STAGE" && sha256sum *.exe > SHA256SUMS.txt)
-(cd "$(dirname "$STAGE")" && rm -f "$OUT/$NAME.zip" && zip -qr -X "$OUT/$NAME.zip" "$NAME")
-echo "$OUT/$NAME.zip"
+(cd "$(dirname "$STAGE")" && rm -f "$OUT/$ARCHIVE.zip" && zip -qr -X "$OUT/$ARCHIVE.zip" "$NAME")
+echo "$OUT/$ARCHIVE.zip"

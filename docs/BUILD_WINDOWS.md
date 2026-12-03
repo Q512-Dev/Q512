@@ -13,6 +13,10 @@ contrib/windows/build-win64.sh ../q512-win-build ../q512-win-release
 
 `build-win64.sh` passes extra arguments to CMake, for example
 `-DQ512_ENABLE_PROVISIONAL_MAINNET=ON` for a disposable development build.
+That switch also names the zip `*-devtest.zip` and bakes
+`--development-allow-provisional-mainnet` into `start-node.bat` (the
+production zip is left without the flag). After building, check the
+archives with `contrib/check-packages.sh`.
 
 ## Portability layer
 

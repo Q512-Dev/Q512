@@ -3,6 +3,8 @@
 # and packages them as <outdir>/q512-linux64-<shortsha>.tar.gz.
 # Usage: Q512_LINUX_DEPS=/path/to/prefix Q512_MUSL_TC=/path/to/musl-native \
 #        contrib/linux/build-linux64.sh <builddir> <outdir> [extra cmake args]
+# Pass -DQ512_ENABLE_PROVISIONAL_MAINNET=ON to produce a *-devtest.tar.gz
+# with --development-allow-provisional-mainnet baked into start-node.sh.
 set -euo pipefail
 : "${Q512_LINUX_DEPS:?set Q512_LINUX_DEPS (musl prefix with liboqs, LMDB, OpenSSL)}"
 : "${Q512_MUSL_TC:?set Q512_MUSL_TC to the musl.cc x86_64-linux-musl-native tree}"
@@ -20,6 +22,14 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
 ninja -C "$BUILD" q512d q512-miner q512-wallet
 SHA="$(git -C "$SRC" rev-parse --short HEAD)"
 NAME="q512-linux64-$SHA"
+DEVTEST=0
+ARCHIVE="$NAME"
+for arg in "$@"; do
+  if [[ "$arg" == *Q512_ENABLE_PROVISIONAL_MAINNET=ON* ]]; then
+    DEVTEST=1
+    ARCHIVE="$NAME-devtest"
+  fi
+done
 STAGE="$(mktemp -d)/$NAME"
 mkdir -p "$STAGE" "$OUT"
 for bin in q512d q512-miner q512-wallet; do
@@ -28,6 +38,9 @@ for bin in q512d q512-miner q512-wallet; do
 done
 cp "$SRC"/contrib/linux/package/* "$STAGE/"
 chmod +x "$STAGE"/start-node.sh "$STAGE"/start-miner.sh
+if [[ "$DEVTEST" -eq 1 ]]; then
+  "$SRC/contrib/package-devtest-overlay.sh" "$STAGE" linux
+fi
 (cd "$STAGE" && sha256sum q512d q512-miner q512-wallet > SHA256SUMS.txt)
-(cd "$(dirname "$STAGE")" && tar -czf "$OUT/$NAME.tar.gz" "$NAME")
-echo "$OUT/$NAME.tar.gz"
+(cd "$(dirname "$STAGE")" && tar -czf "$OUT/$ARCHIVE.tar.gz" "$NAME")
+echo "$OUT/$ARCHIVE.tar.gz"
