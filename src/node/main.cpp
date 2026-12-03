@@ -320,6 +320,8 @@ int main(
     int argc,
     char** argv)
 {
+    // Flush every line so a GUI reading our stdout through a pipe sees it live.
+    std::cout << std::unitbuf;
     Config config;
 
     if (!ParseArguments(

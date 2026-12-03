@@ -3,19 +3,22 @@ Q512 for Linux (x86_64)
 
 What's in this folder
 ---------------------
+  q512-gui           Wallet window: balance, send, receive, history, encrypted
+                     cargo, built-in miner, peers, RPC console
   q512d              Full node (P2P on port 51212, local RPC on 127.0.0.1:51213)
   q512-miner         Solo CPU miner (QuantumX proof of work, RandomX-based)
   q512-wallet        Command-line wallet (create, address, balance, send, ...)
   q512.conf          Node settings (data folder, ports, addnode peers)
   start-node.sh      Starts the node using q512.conf
-  start-miner.sh     Starts the miner (creates my.q5w and payout.txt on first run)
+  start-miner.sh     Starts the miner. You must set your own PAYOUT first.
 
 These programs are fully static x86_64 musl builds. They need no extra
 libraries and should run on any Linux x86_64 kernel that can load a normal
-ELF binary (typical desktops and servers from the last decade), without
-matching your distro's glibc.
+ELF binary, without matching your distro's glibc. q512-gui needs an X11
+display (any desktop; on Wayland it runs through XWayland). It draws in
+software, so no GPU driver is needed.
 
-  chmod +x q512d q512-miner q512-wallet start-node.sh start-miner.sh
+  chmod +x q512-gui q512d q512-miner q512-wallet start-node.sh start-miner.sh
 
 IMPORTANT (pre-launch build): the launch genesis block is not final yet.
 Until it is, the production q512d prints "mainnet genesis and launch
@@ -23,59 +26,73 @@ difficulty are provisional; refusing production-style startup" and exits.
 That is expected. The launch download will be rebuilt with the final genesis.
 The "devtest" tarball is a disposable test chain only.
 
+This package ships with no peer addresses. The public node addresses are
+published in the launch announcement thread only. You add them to q512.conf
+yourself (step 2).
 
-1. Create a wallet
-------------------
-The simplest way is to start the node, then run ./start-miner.sh. On the
-first run, if my.q5w is not there, the miner script creates it and asks for
-a password (typing is hidden). Write that password down; there is no
-recovery. It then prints your q51... address, saves the payout to payout.txt
-in this folder, and starts mining to that address. Later runs just read
-payout.txt, so you will not be asked for the password again to mine.
 
-You can still do it by hand:
+1. Create your wallet
+---------------------
+Nothing creates a wallet for you. Use either the wallet window or the
+command line.
+
+Wallet window: run ./q512-gui. The first screen is "Set up your wallet".
+Enter a password twice (at least 8 characters) and press Create wallet. The
+file is my.q5w in this folder unless you change the path.
+
+Command line:
 
     ./q512-wallet create --wallet=my.q5w
     ./q512-wallet address --wallet=my.q5w
 
 "address" prints two lines:
 
-    address=q51...                      <- your Q512 address
-    ownership_commitment=<64 hex>       <- what the miner pays to
+    address=q51...                      <- your Q512 address (the payout)
+    ownership_commitment=<64 hex>       <- the same payout in raw form
 
-Back up my.q5w somewhere safe (USB stick). payout.txt is only a shortcut
-for the miner; it cannot replace a backup of my.q5w.
-
-To mine to a different wallet, set PAYOUT to that wallet's 64-hex
-ownership_commitment (in the environment or by editing start-miner.sh).
-A PAYOUT value always wins over payout.txt.
-
-Check your balance while the node is running:
-
-    ./q512-wallet balance --wallet=my.q5w
-
-Mined coins show as "confirmed" first and become "spendable" after they
-mature. Run ./q512-wallet with no arguments for all commands.
+Write the password down; there is no recovery. Back up my.q5w somewhere safe
+(USB stick). The GUI and q512-wallet use the same file.
 
 
-2. Run the node
----------------
-Edit q512.conf: uncomment the addnode line(s) and put in the seed node
-and/or other miners' addresses. You can list as many addnode= lines as you
-like; the node connects to all of them and keeps retrying any that are
-unreachable. Then:
+2. Add peers and run the node
+-----------------------------
+Open q512.conf in a text editor. It ships with commented examples only:
 
-    ./start-node.sh
-    ./q512d --conf=q512.conf
-    ./q512d --data-dir=data --p2p-port=51212 --rpc-port=51213 --addnode=IP:51212
+    # addnode=IP:51212
 
-q512d reads the config file itself. Without --conf it uses q512.conf in
-the data folder. Command-line flags override datadir, port and rpcport from
-the file; --addnode and addnode= lines add up. (--connect=IP:PORT still
-works and makes startup fail if that peer cannot be reached.)
+For each node you want to connect to, add a line without the leading #,
+with IP replaced by an address from the launch announcement or by another
+miner you know (IPv6 goes in brackets: addnode=[IPv6]:51212):
 
-Leave that terminal open. Ctrl+C stops the node; the database is crash-safe.
-Only one q512d can use a data folder at a time.
+    addnode=IP:51212
+
+You can list as many addnode= lines as you like; the node connects to all
+of them and keeps retrying any that are unreachable.
+
+Start the node in one of these ways:
+
+  * Run ./q512-gui. If no node is running, it starts ./q512d with
+    --conf=q512.conf in the background (untick "Start the node when this
+    window opens" on Network & peers to turn that off). Closing the window
+    stops the node and miner it started.
+  * In a terminal:
+        ./start-node.sh
+        ./q512d --conf=q512.conf
+        ./q512d --data-dir=data --p2p-port=51212 --rpc-port=51213 --addnode=IP:51212
+    The GUI then attaches to that node instead of starting its own.
+
+To add a peer while the node runs, use Network & peers > Add peer in the
+GUI (tick "Also save to q512.conf" to keep it after a restart), or type
+"addnode node=IP:51212" in the GUI console.
+
+q512d reads the config file itself. Command-line flags override datadir,
+port and rpcport from the file; --addnode and addnode= lines add up.
+(--connect=IP:PORT still works and makes startup fail if that peer cannot
+be reached.) A mistake in the file (unknown key, bad address) stops the node
+with the file name and line.
+
+Ctrl+C stops the node; the database is crash-safe. Only one q512d can use a
+data folder at a time.
 
 Open TCP 51212 in the firewall if other machines should connect in:
 
@@ -91,32 +108,34 @@ Check the node from another terminal:
 
 3. Mine
 -------
-Start the node first, then:
+You must set your own payout. Nothing fills it in for you.
 
-    ./start-miner.sh
+In the wallet window: open Mining, paste your own q51... address (copy it
+from the Receive page) into "Payout address", pick threads and CPU priority
+(Low / Below normal / Normal), and press Start mining. The page shows the
+live H/s across all threads, accepted blocks and the miner output. Stop
+mining (or closing the window) stops the miner cleanly.
 
-You do not have to edit PAYOUT first. On the first run the script creates
-my.q5w if needed, prints your q51... address, writes payout.txt, and
-reminds you to back up the wallet. Optional environment variables:
+With start-miner.sh (start the node first):
 
-    PAYOUT=<64 hex>     override the payout (always wins over payout.txt)
+    PAYOUT=q51... ./start-miner.sh
+
+or edit PAYOUT="${PAYOUT:-}" near the top of the script to hold your
+address. A 64-hex ownership_commitment also works. If PAYOUT is empty the
+script stops with a message pointing here. Other environment variables:
+
     PRIORITY=low        idle/low, belownormal, normal, abovenormal, high
     THREADS=8           mining threads (default: all logical CPUs)
     EXTRA="--light"     extra miner flags
-    WALLET=my.q5w       wallet file name
 
-On a shared machine (for example an AI workstation that must stay
-responsive), run at the lowest CPU priority:
+On a shared machine that must stay responsive, run at the lowest priority:
 
-    PRIORITY=low ./start-miner.sh
-
-That uses nice -n 19 and --priority=low. Ctrl+C in that terminal stops
-the miner cleanly.
+    PAYOUT=q51... PRIORITY=low ./start-miner.sh
 
 Or run the miner directly:
 
     ./q512-miner --rpc-host=127.0.0.1 --rpc-port=51213 --threads=8 \
-        --priority=low --payout-commitment=<64 hex>
+        --priority=low --payout-address=q51...
 
 On start the miner prints its mode, for example:
 
@@ -126,9 +145,13 @@ and then, every 5 seconds, a line with the current hashrate:
 
     threads=8 hashes=9000 H/s=2950.4 height=12
 
-That line keeps counting across blocks, so it still appears when blocks
-are found faster than once every 5 seconds. Found blocks print
-submit={"result":{"status":"accepted",...}}.
+Found blocks print submit={"result":{"status":"accepted",...}}. Ctrl+C
+stops the miner cleanly.
+
+Mined coins show as "confirmed" first and become spendable after 100
+blocks. Check the balance in the GUI or with:
+
+    ./q512-wallet balance --wallet=my.q5w
 
 Options
   --threads=N         Mining threads (default: all logical CPUs).
@@ -143,11 +166,33 @@ Fast vs light mode
   once at startup (a few seconds, using every CPU core) and then hashes about
   10x faster than light mode. The miner picks fast mode by itself whenever at
   least 2.5 GB of RAM is free, and otherwise falls back to light mode and
-  says so. Both modes produce identical hashes. A 16 GB machine will run
-  fast mode as long as enough RAM is free; a 98 GB machine always will.
+  says so. Both modes produce identical hashes.
 
 
-4. Huge pages (optional, usually +10-30% hashrate)
+4. Send, receive and cargo (wallet window)
+------------------------------------------
+  * Receive shows your q51... address and your cargo key. Give people the
+    address to get paid; give them the cargo key too if they should send you
+    encrypted cargo.
+  * Send pays a q51... address. Review shows amount, fee and size; nothing
+    is sent until you enter your password and press Confirm and send.
+  * Cargo lets up to 512 bytes ride along with a payment, always encrypted
+    (ML-KEM-1024 + AES-256-GCM): a note plus small files, added with the +
+    button (a file browser opens inside the window) or by dropping files on
+    the window. The counter shows bytes used out of 512. Cargo is permanent
+    on the chain and paid by the byte in the fee. It is not a storage locker.
+  * Unload cargo decrypts every cargo sent to this wallet into the
+    cargo-unloaded folder, after a warning and your password. Do not open or
+    run files you did not expect.
+  * Console sends RPC commands to your node (type help).
+  * AI port is a preview: per-session approval controls exist, but no agent
+    can connect yet.
+
+Window size: ./q512-gui --scale=1.25 (or Q512_GUI_SCALE=1.25) enlarges
+everything on high-DPI screens.
+
+
+5. Huge pages (optional, usually +10-30% hashrate)
 --------------------------------------------------
 The miner tries 2 MB huge pages on its own for the 2 GB dataset and falls
 back to normal pages if the kernel has none. The startup line shows
@@ -168,9 +213,9 @@ If it still says large_pages=off, the machine may be too fragmented to find
 the attempt.
 
 
-5. Running two machines together
---------------------------------
-On machine A (seed or first miner) start the node normally. On machine B set
-addnode=<A's LAN IP>:51212 in q512.conf (add more addnode lines for more
-peers), start the node, then the miner. Blocks found on either machine
-relay to the other within seconds.
+6. Running two of your own machines together
+--------------------------------------------
+On machine A start the node normally. On machine B add
+addnode=<A's LAN IP>:51212 to q512.conf (more addnode lines for more peers),
+start the node, then the miner. Blocks found on either machine relay to the
+other within seconds.

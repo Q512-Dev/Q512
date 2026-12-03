@@ -24,6 +24,13 @@ def main() -> int:
             "\r\n"
             "Everything mined here is throwaway: the launch chain will have a different\r\n"
             "genesis. Delete data-devtest and use the regular release zip at launch.\r\n"
+            "\r\n"
+            "Test convenience (devtest only): start-miner.bat creates my.q5w on its first\r\n"
+            "run and saves your payout to payout.txt, so you can mine with one double-click.\r\n"
+            "The production zip never does this: there you create the wallet yourself and\r\n"
+            "set your own payout. q512-gui.exe (the wallet window) starts the node with the\r\n"
+            "devtest flag by itself, but you still paste your own payout address on its\r\n"
+            "Mining page.\r\n"
             "Follow README-WINDOWS.txt for everything else.\r\n"
         ).encode("ascii")
     elif kind == "linux":
@@ -40,6 +47,13 @@ def main() -> int:
             "\n"
             "Everything mined here is throwaway: the launch chain will have a different\n"
             "genesis. Delete data-devtest and use the regular release tarball at launch.\n"
+            "\n"
+            "Test convenience (devtest only): start-miner.sh creates my.q5w on its first\n"
+            "run and saves your payout to payout.txt, so you can mine with one command.\n"
+            "The production tarball never does this: there you create the wallet yourself\n"
+            "and set your own payout. ./q512-gui (the wallet window) starts the node with\n"
+            "the devtest flag by itself, but you still paste your own payout address on\n"
+            "its Mining page.\n"
             "Follow README-LINUX.txt for everything else.\n"
         ).encode("ascii")
     else:

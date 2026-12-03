@@ -3,7 +3,10 @@
 #   * a *-devtest.* package has --development-allow-provisional-mainnet
 #     baked into start-node.bat / start-node.sh, datadir=data-devtest, and
 #     README-DEVTEST.txt
-#   * a production package has none of those
+#   * a production package has none of those, and its start-miner never
+#     creates a wallet or fills in a payout (the user sets their own)
+#   * every package ships the q512-gui wallet window and a q512.conf with
+#     no active addnode=/connect= lines (peers come from the user)
 # Usage: contrib/check-packages.sh <archive> [archive...]
 set -euo pipefail
 FLAG="--development-allow-provisional-mainnet"
@@ -40,6 +43,30 @@ for archive in "$@"; do
     fail=1
     continue
   fi
+  common_ok=1
+  if [[ -z "$(find "$work" \( -name q512-gui -o -name q512-gui.exe \) | head -n 1)" ]]; then
+    echo "FAIL $archive: missing q512-gui wallet window" >&2
+    common_ok=0
+  fi
+  if tr -d '\r' < "$conf" | grep -Eq '^[[:space:]]*(addnode|connect)[[:space:]]*='; then
+    echo "FAIL $archive: q512.conf has an active addnode/connect line; ship commented examples only" >&2
+    common_ok=0
+  fi
+  miner="$(find "$work" \( -name start-miner.bat -o -name start-miner.sh \) | head -n 1)"
+  if [[ -z "$miner" ]]; then
+    echo "FAIL $archive: missing start-miner script" >&2
+    common_ok=0
+  fi
+  if [[ "$common_ok" -ne 1 ]]; then
+    rm -rf "$work"
+    fail=1
+    continue
+  fi
+  # Wallet auto-creation / saved payout as the devtest convenience script does it.
+  auto_wallet=0
+  if grep -Eq 'payout\.txt|q512-wallet(\.exe)? create --wallet=("\$\{|%)' "$miner"; then
+    auto_wallet=1
+  fi
   has_flag=0
   if grep -q -- "$FLAG" "$script"; then
     has_flag=1
@@ -60,7 +87,7 @@ for archive in "$@"; do
       ok=0
     fi
     if [[ "$ok" -eq 1 ]]; then
-      echo "PASS $archive (devtest: flag present, datadir=data-devtest)"
+      echo "PASS $archive (devtest: flag present, datadir=data-devtest, no addnode, GUI present)"
     else
       fail=1
     fi
@@ -78,8 +105,16 @@ for archive in "$@"; do
       echo "FAIL $archive: production package must not include README-DEVTEST.txt" >&2
       ok=0
     fi
+    if [[ "$auto_wallet" -ne 0 ]]; then
+      echo "FAIL $archive: production start-miner must not create a wallet or save a payout" >&2
+      ok=0
+    fi
+    if ! tr -d '\r' < "$miner" | grep -Eq '^(set "PAYOUT="|PAYOUT="\$\{PAYOUT:-\}")$'; then
+      echo "FAIL $archive: production start-miner must ship with an empty PAYOUT" >&2
+      ok=0
+    fi
     if [[ "$ok" -eq 1 ]]; then
-      echo "PASS $archive (production: no flag, datadir=data)"
+      echo "PASS $archive (production: no flag, datadir=data, no auto wallet, empty PAYOUT, no addnode, GUI present)"
     else
       fail=1
     fi

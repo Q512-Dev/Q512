@@ -3,12 +3,14 @@ Q512 for Windows 11 (x64)
 
 What's in this folder
 ---------------------
+  q512-gui.exe       Wallet window: balance, send, receive, history, encrypted
+                     cargo, built-in miner, peers, RPC console
   q512d.exe          Full node (P2P on port 51212, local RPC on 127.0.0.1:51213)
   q512-miner.exe     Solo CPU miner (QuantumX proof of work, RandomX-based)
   q512-wallet.exe    Command-line wallet (create, address, balance, send, ...)
   q512.conf          Node settings (data folder, ports, addnode peers)
   start-node.bat     Starts the node using q512.conf
-  start-miner.bat    Starts the miner (creates my.q5w and payout.txt on first run)
+  start-miner.bat    Starts the miner. You must set your own PAYOUT first.
 
 The programs are fully static 64-bit builds. They need no extra DLLs and no
 WSL; only standard Windows system libraries are used.
@@ -17,6 +19,10 @@ IMPORTANT (pre-launch build): the launch genesis block is not final yet. Until
 it is, q512d.exe in this production build prints "mainnet genesis and launch
 difficulty are provisional; refusing production-style startup" and exits.
 That is expected. The launch download will be rebuilt with the final genesis.
+
+This package ships with no peer addresses. The public node addresses are
+published in the launch announcement thread only. You add them to q512.conf
+yourself (step 3).
 
 
 1. First run: Windows security prompts
@@ -40,81 +46,102 @@ These files are not code-signed yet, so:
     For peers outside your LAN, forward TCP 51212 on your router too.
 
 
-2. Create a wallet
-------------------
-The simplest way is to start the node, then double-click start-miner.bat. On
-the first run, if my.q5w is not there, the miner script creates it and asks
-for a password (typing is hidden). Write that password down; there is no
-recovery. It then prints your q51... address, saves the payout to payout.txt
-in this folder, and starts mining to that address. Later runs just read
-payout.txt, so you will not be asked for the password again to mine.
+2. Create your wallet
+---------------------
+Nothing creates a wallet for you. Use either the wallet window or the
+command line.
 
-You can still do it by hand from a Command Prompt in this folder (type cmd
-in the Explorer address bar):
+Wallet window: double-click q512-gui.exe. The first screen is "Set up your
+wallet". Enter a password twice (at least 8 characters) and press Create
+wallet. The file is my.q5w in this folder unless you change the path.
+
+Command line: open a Command Prompt in this folder (type cmd in the
+Explorer address bar) and run:
 
     q512-wallet.exe create --wallet=my.q5w
     q512-wallet.exe address --wallet=my.q5w
 
 "address" prints two lines:
 
-    address=q51...                      <- your Q512 address
-    ownership_commitment=<64 hex>       <- what the miner pays to
+    address=q51...                      <- your Q512 address (the payout)
+    ownership_commitment=<64 hex>       <- the same payout in raw form
 
-Back up my.q5w somewhere safe (USB stick). Keep the wallet inside your own
-user folder so other Windows accounts cannot read it. payout.txt is only a
-shortcut for the miner; it cannot replace a backup of my.q5w.
-
-To mine to a different wallet, set PAYOUT in start-miner.bat to that
-wallet's 64-hex ownership_commitment. A value there always wins over
-payout.txt.
-
-Check your balance while the node is running:
-
-    q512-wallet.exe balance --wallet=my.q5w
-
-Mined coins show as "confirmed" first and become "spendable" after they
-mature. Run q512-wallet.exe with no arguments for all commands.
+Write the password down; there is no recovery. Back up my.q5w somewhere safe
+(USB stick). Keep the wallet inside your own user folder so other Windows
+accounts cannot read it. The GUI and q512-wallet.exe use the same file.
 
 
-3. Run the node
----------------
-Edit q512.conf in Notepad: uncomment the addnode line(s) and put in the seed
-node and/or other miners' addresses. You can list as many addnode= lines as you
-like; the node connects to all of them and keeps retrying any that are
-unreachable. Then double-click start-node.bat, or run:
+3. Add peers and run the node
+-----------------------------
+Open q512.conf in Notepad. It ships with commented examples only:
 
-    q512d.exe --conf=q512.conf
-    q512d.exe --data-dir=data --p2p-port=51212 --rpc-port=51213 --addnode=IP:51212 --addnode=IP2:51212
+    # addnode=IP:51212
 
-q512d.exe reads the config file itself. Without --conf it uses q512.conf in
-the data folder. Command-line flags override datadir, port and rpcport from
-the file; --addnode and addnode= lines add up. (--connect=IP:PORT still
-works and makes startup fail if that peer cannot be reached.) A mistake in the
-file (unknown key, bad address) stops the node with the file name and line.
+For each node you want to connect to, add a line without the leading #,
+with IP replaced by an address from the launch announcement or by another
+miner you know (IPv6 goes in brackets: addnode=[IPv6]:51212):
 
-Leave that window open. Close it (or press Ctrl+C) to stop the node; the
+    addnode=IP:51212
+
+You can list as many addnode= lines as you like; the node connects to all
+of them and keeps retrying any that are unreachable.
+
+Start the node in one of these ways:
+
+  * Double-click q512-gui.exe. If no node is running, it starts q512d.exe
+    with --conf=q512.conf in the background (untick "Start the node when
+    this window opens" on Network & peers to turn that off). Closing the
+    window stops the node and miner it started.
+  * Double-click start-node.bat, or run:
+        q512d.exe --conf=q512.conf
+        q512d.exe --data-dir=data --p2p-port=51212 --rpc-port=51213 --addnode=IP:51212
+    The GUI then attaches to that node instead of starting its own.
+
+To add a peer while the node runs, use Network & peers > Add peer in the
+GUI (tick "Also save to q512.conf" to keep it after a restart), or type
+"addnode node=IP:51212" in the GUI console.
+
+q512d.exe reads the config file itself. Command-line flags override
+datadir, port and rpcport from the file; --addnode and addnode= lines add up.
+(--connect=IP:PORT still works and makes startup fail if that peer cannot be
+reached.) A mistake in the file (unknown key, bad address) stops the node
+with the file name and line.
+
+Leave the node window open. Close it (or press Ctrl+C) to stop the node; the
 database is crash-safe. Note: the data folder's data.mdb shows as 1 GB right
 away on Windows. That is the database's reserved map size, not chain data.
-
 Only one q512d can use a data folder at a time; a second copy prints
 "failed to open LMDB". A port already in use prints "failed to start P2P
 listener".
 
-Check the node from another window (PowerShell):
+Check the node from PowerShell:
 
     Invoke-RestMethod -Method Post -Uri http://127.0.0.1:51213/ -Body '{"method":"getblockchaininfo"}'
 
 
 4. Mine
 -------
-Start the node first, then double-click start-miner.bat. You do not have to
-edit PAYOUT first. On the first run the script creates my.q5w if needed,
-prints your q51... address, writes payout.txt, and reminds you to back up
-the wallet. Optional settings in the script are THREADS, PRIORITY and EXTRA.
-To override the payout by hand, set PAYOUT to a 64-hex ownership_commitment.
+You must set your own payout. Nothing fills it in for you.
+
+In the wallet window: open Mining, paste your own q51... address (copy it
+from the Receive page) into "Payout address", pick threads and CPU priority
+(Low / Below normal / Normal), and press Start mining. The page shows the
+live H/s across all threads, accepted blocks and the miner output. Stop
+mining (or closing the window) stops the miner cleanly.
+
+With start-miner.bat: right-click it > Edit, and fill in your own address
+near the top:
+
+    set "PAYOUT=q51..."
+
+(a 64-hex ownership_commitment also works). Save, start the node, then
+double-click start-miner.bat. If PAYOUT is empty the script stops with a
+message pointing here. Optional settings in the script are THREADS,
+PRIORITY and EXTRA.
 
 Or run the miner directly:
 
+    q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=51213 --threads=8 --payout-address=q51...
     q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=51213 --threads=8 --payout-commitment=<64 hex>
 
 On start the miner prints its mode, for example:
@@ -125,10 +152,13 @@ and then, every 5 seconds, a line with the current hashrate:
 
     threads=8 hashes=9000 H/s=2950.4 height=12
 
-That line keeps counting across blocks, so it still appears when blocks
-are found faster than once every 5 seconds. Found blocks print
-submit={"result":{"status":"accepted",...}}. Press Ctrl+C in the miner
-window to stop it cleanly.
+Found blocks print submit={"result":{"status":"accepted",...}}. Press
+Ctrl+C in the miner window to stop it cleanly.
+
+Mined coins show as "confirmed" first and become spendable after 100
+blocks. Check the balance in the GUI or with:
+
+    q512-wallet.exe balance --wallet=my.q5w
 
 Options
   --threads=N         Mining threads (default: all logical CPUs).
@@ -146,43 +176,56 @@ Fast vs light mode
   10x faster than light mode. The miner picks fast mode by itself whenever at
   least 2.5 GB of RAM is free, and otherwise falls back to light mode and
   says so. Both modes produce identical hashes, so blocks are valid either
-  way. The 98 GB Dells will always run fast mode.
+  way.
 
-Low priority (keep the PC usable, e.g. on a shared or work laptop)
-  start-miner.bat uses PRIORITY=belownormal by default. Use PRIORITY=low for
-  the gentlest setting (Windows idle priority). The script passes this to
-  the miner as --priority, so Ctrl+C in that window still stops it. From a
-  Command Prompt the same thing is:
-      q512-miner.exe --priority=low --threads=4 --payout-commitment=<64 hex>
-  You can also use fewer threads (e.g. --threads=4 on an 8-core laptop) to
-  leave cores free and run cooler. Task Manager > Details > right-click
-  q512-miner.exe > Set priority also works while it runs.
+Low priority (keep the PC usable)
+  The GUI and start-miner.bat default to Below normal. Low is the gentlest
+  setting (Windows idle priority). Fewer threads (e.g. 4 on an 8-core
+  laptop) also leave cores free and run cooler.
 
 Threads on an 8-core / 16-thread machine
-  Start with --threads=8 (one per physical core) and compare H/s against 16
-  with --benchmark. RandomX usually gains little from hyper-threads.
+  Start with 8 (one per physical core) and compare H/s against 16 with
+  --benchmark. RandomX usually gains little from hyper-threads.
 
 
-5. Large pages (optional, usually +10-30% hashrate)
+5. Send, receive and cargo (wallet window)
+------------------------------------------
+  * Receive shows your q51... address and your cargo key. Give people the
+    address to get paid; give them the cargo key too if they should send you
+    encrypted cargo.
+  * Send pays a q51... address. Review shows amount, fee and size; nothing
+    is sent until you enter your password and press Confirm and send.
+  * Cargo lets up to 512 bytes ride along with a payment, always encrypted
+    (ML-KEM-1024 + AES-256-GCM): a note plus small files, added with the +
+    button or by dropping files on the window. The counter shows bytes used
+    out of 512. Cargo is permanent on the chain and paid by the byte in the
+    fee. It is not a storage locker.
+  * Unload cargo decrypts every cargo sent to this wallet into the
+    cargo-unloaded folder, after a warning and your password. Do not open or
+    run files you did not expect.
+  * Console sends RPC commands to your node (type help).
+  * AI port is a preview: per-session approval controls exist, but no agent
+    can connect yet.
+
+
+6. Large pages (optional, usually +10-30% hashrate)
 ---------------------------------------------------
 The miner tries large pages on its own for the 2 GB dataset and falls back to
 normal pages if Windows says no. The startup line shows large_pages=on or off.
 To allow them on Windows (once):
   1. Win+R > secpol.msc > Local Policies > User Rights Assignment >
      "Lock pages in memory" > Add your Windows user.
-     (Windows Home has no secpol.msc; use "Local Group Policy" alternatives or
-     just skip large pages.)
+     (Windows Home has no secpol.msc; skip large pages there.)
   2. Sign out and back in (or reboot) so the right takes effect.
   3. Start the miner again. If it still says large_pages=off, run it once as
      administrator; memory can also be too fragmented to find 2 GB of
      contiguous large pages until a reboot.
-On Linux the equivalent is: sudo sysctl -w vm.nr_hugepages=1280
 Use --no-large-pages to skip the attempt.
 
 
-6. Running two machines together
---------------------------------
-On machine A (seed or first miner) start the node normally. On machine B set
-addnode=<A's LAN IP>:51212 in q512.conf (add more addnode lines for more
-peers), start the node, then the miner.
-Blocks found on either machine relay to the other within seconds.
+7. Running two of your own machines together
+--------------------------------------------
+On machine A start the node normally. On machine B add
+addnode=<A's LAN IP>:51212 to q512.conf (more addnode lines for more peers),
+start the node, then the miner. Blocks found on either machine relay to the
+other within seconds.

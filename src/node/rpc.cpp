@@ -1194,6 +1194,10 @@ std::string RPCServer::HandleRequest(
             return ScanWalletTransactions(request);
         }
 
+        if (method == "addnode") {
+            return AddNode(request);
+        }
+
         return JsonError(
             "method-not-found");
     }
@@ -1205,6 +1209,11 @@ std::string RPCServer::HandleRequest(
 
 std::string RPCServer::GetBlockchainInfo()
 {
+    // Read the peer count before taking the chain lock so the RPC never
+    // holds chain_mutex_ while waiting on the P2P peer lock.
+    const std::size_t connections =
+        p2p_.GetPeerAddresses().size();
+
     std::lock_guard<std::mutex> lock(
         chain_mutex_);
 
@@ -1230,6 +1239,41 @@ std::string RPCServer::GetBlockchainInfo()
         "\"bits\":" +
         std::to_string(
             chain_.TipHeader().bits) +
+        ","
+        "\"tiptime\":" +
+        std::to_string(
+            chain_.TipHeader().timestamp) +
+        ","
+        "\"connections\":" +
+        std::to_string(connections) +
+        "}");
+}
+
+std::string RPCServer::AddNode(
+    const std::string& request)
+{
+    std::string node;
+
+    if (!ExtractString(request, "node", node)) {
+        return JsonError("missing-node");
+    }
+
+    NetworkEndpoint endpoint;
+
+    if (!ParseEndpoint(node, endpoint)) {
+        return JsonError("invalid-node");
+    }
+
+    // Remember it first so the node's background loop keeps retrying even
+    // if this immediate attempt fails or the peer is already connected.
+    p2p_.RememberAddress(endpoint);
+    const bool connected = p2p_.Connect(endpoint);
+
+    return JsonOk(
+        "{\"node\":\"" +
+        EscapeJson(RenderEndpoint(endpoint)) +
+        "\",\"connected\":" +
+        (connected ? "true" : "false") +
         "}");
 }
 

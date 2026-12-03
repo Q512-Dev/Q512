@@ -3,6 +3,7 @@
 #include "consensus/consensus.hpp"
 #include "core/serialize.hpp"
 #include "crypto/hash.hpp"
+#include "core/address.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -93,6 +94,12 @@ bool ParseConfig(int argc, char** argv, Config& config, bool& help)
                 config.priority = value; continue;
             }
             return false;
+        }
+        if (take("--payout-address=", value)) {
+            Hash256 decoded{};
+            if (!DecodeAddress(value, Network::Mainnet, decoded)) return false;
+            config.payout_commitment.assign(decoded.begin(), decoded.end());
+            continue;
         }
         if (take("--payout-commitment=", value)) { if (!DecodeHexValue(value, LEGACY_OWNER_COMMITMENT_SIZE, config.payout_commitment) || config.payout_commitment.size() != LEGACY_OWNER_COMMITMENT_SIZE) return false; continue; }
         return false;

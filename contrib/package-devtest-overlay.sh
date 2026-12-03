@@ -4,6 +4,7 @@
 #  - inserts --development-allow-provisional-mainnet into start-node
 #  - sets datadir=data-devtest in q512.conf
 #  - writes README-DEVTEST.txt
+#  - swaps in the convenience start-miner (creates my.q5w and pays it)
 # Production packages must not call this.
 set -euo pipefail
 STAGE="${1:?stage dir}"
@@ -21,5 +22,8 @@ esac
 
 python3 "$HERE/package-devtest-overlay.py" "$STAGE" "$KIND" "$FLAG"
 if [[ "$KIND" == linux ]]; then
-  chmod +x "$STAGE/start-node.sh"
+  cp "$HERE/linux/package-devtest/start-miner.sh" "$STAGE/start-miner.sh"
+  chmod +x "$STAGE/start-node.sh" "$STAGE/start-miner.sh"
+else
+  cp "$HERE/windows/package-devtest/start-miner.bat" "$STAGE/start-miner.bat"
 fi

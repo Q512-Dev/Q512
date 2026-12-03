@@ -172,6 +172,30 @@ public:
         WalletFeeResult& fee_result,
         const ChainParams& params = MainnetParams()) const;
 
+    /*
+     * Same as above, but attaches an already-encrypted cargo payload
+     * (at most MAX_ENCRYPTED_PAYLOAD_SIZE bytes of ciphertext) before the
+     * transaction is signed. Fees grow with the cargo size automatically.
+     */
+    bool CreateSpend(
+        const std::vector<WalletOutput>& available,
+        const Bytes& destination_ownership_commitment,
+        Amount amount,
+        std::uint64_t fee,
+        const EncryptedPayload& cargo,
+        Transaction& transaction,
+        const ChainParams& params = MainnetParams()) const;
+
+    bool CreateSpendWithFeeRate(
+        const std::vector<WalletOutput>& available,
+        const Bytes& destination_ownership_commitment,
+        Amount amount,
+        WalletFeePolicy fee_policy,
+        const EncryptedPayload& cargo,
+        Transaction& transaction,
+        WalletFeeResult& fee_result,
+        const ChainParams& params = MainnetParams()) const;
+
     bool PrepareSpendWithFeeRate(
         const std::vector<WalletOutput>& available,
         const Bytes& destination_ownership_commitment,

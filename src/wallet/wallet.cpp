@@ -945,6 +945,20 @@ bool Wallet::CreateSpend(
     Transaction& transaction,
     const ChainParams& params) const
 {
+    return CreateSpend(
+        available, destination_ownership_commitment, amount, fee,
+        EncryptedPayload{}, transaction, params);
+}
+
+bool Wallet::CreateSpend(
+    const std::vector<WalletOutput>& available,
+    const Bytes& destination_ownership_commitment,
+    Amount amount,
+    std::uint64_t fee,
+    const EncryptedPayload& cargo,
+    Transaction& transaction,
+    const ChainParams& params) const
+{
     if (IsLocked() || !MoneyRange(amount) || amount <= 0 ||
         destination_ownership_commitment.size() != LEGACY_OWNER_COMMITMENT_SIZE ||
         fee > static_cast<std::uint64_t>(MAX_MONEY) ||
@@ -976,6 +990,8 @@ bool Wallet::CreateSpend(
     built.outputs.push_back(std::move(recipient));
     if (total > required) { TxOutput change; change.value = static_cast<Amount>(total - required); change.script = owner; built.outputs.push_back(std::move(change)); }
     built.fee = fee; built.public_key = public_key_;
+    // Optional encrypted cargo is covered by the signature like every other field.
+    built.payload = cargo;
     if (!SignTransaction(built, secret_key_, params)) return false;
     transaction = std::move(built);
     return true;
@@ -986,6 +1002,21 @@ bool Wallet::CreateSpendWithFeeRate(
     const Bytes& destination_ownership_commitment,
     Amount amount,
     WalletFeePolicy fee_policy,
+    Transaction& transaction,
+    WalletFeeResult& fee_result,
+    const ChainParams& params) const
+{
+    return CreateSpendWithFeeRate(
+        available, destination_ownership_commitment, amount, fee_policy,
+        EncryptedPayload{}, transaction, fee_result, params);
+}
+
+bool Wallet::CreateSpendWithFeeRate(
+    const std::vector<WalletOutput>& available,
+    const Bytes& destination_ownership_commitment,
+    Amount amount,
+    WalletFeePolicy fee_policy,
+    const EncryptedPayload& cargo,
     Transaction& transaction,
     WalletFeeResult& fee_result,
     const ChainParams& params) const
@@ -1002,6 +1033,7 @@ bool Wallet::CreateSpendWithFeeRate(
                 destination_ownership_commitment,
                 amount,
                 fee,
+                cargo,
                 candidate,
                 params)) {
             return false;

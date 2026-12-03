@@ -625,6 +625,80 @@ if(Q512_BUILD_GUI)
     endif()
 endif()
 
+# ---------------------------------------------------------------------------
+# q512-gui: Dear ImGui desktop wallet on SDL2's 2D renderer. Builds as a
+# static Windows .exe (MinGW) and a static musl Linux binary (X11 only).
+# ---------------------------------------------------------------------------
+option(Q512_BUILD_WALLET_GUI "Build q512-gui (Dear ImGui + SDL2 desktop wallet)" OFF)
+
+set(Q512_WALLET_GUI_LOGIC_SOURCES
+    src/wallet_gui/cargo.cpp
+    src/wallet_gui/backend.cpp
+    src/wallet_gui/platform.cpp
+    src/wallet_cli/wallet_cli.cpp
+    src/miner/rpc_client.cpp)
+
+if(Q512_BUILD_WALLET_GUI)
+    find_package(SDL2 CONFIG REQUIRED)
+    add_library(q512_imgui STATIC
+        third_party/imgui/imgui.cpp
+        third_party/imgui/imgui_demo.cpp
+        third_party/imgui/imgui_draw.cpp
+        third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
+        third_party/imgui/backends/imgui_impl_sdl2.cpp
+        third_party/imgui/backends/imgui_impl_sdlrenderer2.cpp)
+    target_include_directories(q512_imgui PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+    target_compile_definitions(q512_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+    # Release packages link SDL2 statically (contrib/gui/build-gui-deps.sh);
+    # a local developer build may use the system's shared SDL2 instead.
+    if(TARGET SDL2::SDL2-static)
+        set(Q512_SDL2_TARGET SDL2::SDL2-static)
+    else()
+        set(Q512_SDL2_TARGET SDL2::SDL2)
+    endif()
+    target_link_libraries(q512_imgui PUBLIC ${Q512_SDL2_TARGET})
+
+    set(Q512_GUI_SOURCES
+        src/wallet_gui/main.cpp
+        src/wallet_gui/fast_render.cpp
+        src/wallet_gui/app.cpp
+        src/wallet_gui/theme.cpp
+        ${Q512_WALLET_GUI_LOGIC_SOURCES})
+    if(WIN32)
+        list(APPEND Q512_GUI_SOURCES src/wallet_gui/q512-gui.rc)
+    endif()
+    add_executable(q512-gui ${Q512_GUI_SOURCES})
+    target_link_libraries(q512-gui PRIVATE q512_core q512_imgui)
+    if(WIN32)
+        set_target_properties(q512-gui PROPERTIES WIN32_EXECUTABLE TRUE)
+        target_link_libraries(q512-gui PRIVATE SDL2::SDL2main comdlg32 shell32)
+    elseif(Q512_SDL2_TARGET STREQUAL "SDL2::SDL2-static")
+        # Static libX11 needs libxcb and libXau after it on the link line.
+        find_library(Q512_XCB_LIBRARY NAMES libxcb.a xcb)
+        find_library(Q512_XAU_LIBRARY NAMES libXau.a Xau)
+        foreach(lib IN ITEMS Q512_XCB_LIBRARY Q512_XAU_LIBRARY)
+            if(${lib})
+                set_property(TARGET SDL2::SDL2-static APPEND PROPERTY
+                    INTERFACE_LINK_LIBRARIES ${${lib}})
+            endif()
+        endforeach()
+    endif()
+endif()
+
+if(Q512_BUILD_TESTS)
+    add_executable(q512_wallet_gui_logic_tests
+        tests/unit/wallet_gui_logic_tests.cpp
+        ${Q512_WALLET_GUI_LOGIC_SOURCES})
+    target_link_libraries(q512_wallet_gui_logic_tests PRIVATE q512_core)
+    if(WIN32)
+        target_link_libraries(q512_wallet_gui_logic_tests PRIVATE comdlg32 shell32)
+    endif()
+    add_test(NAME q512_wallet_gui_logic_tests COMMAND q512_wallet_gui_logic_tests)
+    set_tests_properties(q512_wallet_gui_logic_tests PROPERTIES LABELS "normal;crypto;checkpoint")
+endif()
+
 add_executable(q512_p2p_transaction_relay_load_tests tests/unit/p2p_transaction_relay_load_tests.cpp)
 target_link_libraries(q512_p2p_transaction_relay_load_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_transaction_relay_load_tests COMMAND q512_p2p_transaction_relay_load_tests)

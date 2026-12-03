@@ -115,6 +115,9 @@ private:
     std::string ScanWalletTransactions(
         const std::string& request);
 
+    std::string AddNode(
+        const std::string& request);
+
     NodeDB& db_;
     ChainState& chain_;
     std::mutex& chain_mutex_;

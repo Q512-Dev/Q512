@@ -1,205 +1,70 @@
 #!/usr/bin/env bash
 # Solo-mines Q512 (QuantumX proof of work, RandomX-based) against the
-# local node. On first run it can create my.q5w and save your payout to
-# payout.txt. Later runs reuse payout.txt.
+# local node started with start-node.sh.
 #
-# Environment variables override the defaults below, e.g.
-#   PAYOUT=<64 hex> PRIORITY=low ./start-miner.sh
+# You MUST set your own payout first. This script never creates a wallet
+# and never picks a payout for you. See README.md (section "Mining") or
+# README-LINUX.txt for how to create a wallet and read your q51 address.
+#
+# Set PAYOUT below, or pass it in the environment:
+#   PAYOUT=q51... ./start-miner.sh
+#   PAYOUT=q51... THREADS=8 PRIORITY=low ./start-miner.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 
-WALLET="${WALLET:-my.q5w}"
-PAYOUT_FILE="${PAYOUT_FILE:-payout.txt}"
-# A 64-hex ownership_commitment here or in the environment always wins.
+# Your q51... address, or a 64-hex ownership_commitment.
 PAYOUT="${PAYOUT:-}"
 # Leave THREADS empty to use every logical CPU.
 THREADS="${THREADS:-}"
-# low/idle = nice 19 (gentlest); belownormal = nice 10; normal = 0.
+# low/idle = gentlest; belownormal; normal.
 PRIORITY="${PRIORITY:-belownormal}"
 # Extra miner flags, e.g. EXTRA="--light --no-large-pages"
 EXTRA="${EXTRA:-}"
-ADDRESS="${ADDRESS:-}"
-FILE_PAYOUT=""
 
 if [[ ! -x ./q512-miner ]]; then
   echo "q512-miner is not in this folder. Unpack the Q512 Linux package and run this script from there." >&2
   exit 1
 fi
 
-if [[ "${PAYOUT}" == "PUT_YOUR_64_HEX_OWNERSHIP_COMMITMENT_HERE" ]]; then
-  PAYOUT=""
-fi
-
-normalize_payout() {
-  PAYOUT="$(printf '%s' "${PAYOUT}" | tr -d ' \t\r\n')"
-  if [[ ! "${PAYOUT}" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-    return 1
-  fi
-  return 0
-}
-
-trim() {
-  printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
-}
-
-load_payout_file() {
-  local address_only="${1:-}"
-  ADDRESS=""
-  FILE_PAYOUT=""
-  if [[ "${address_only}" != "address_only" ]]; then
-    PAYOUT=""
-  fi
-  if [[ ! -f "${PAYOUT_FILE}" ]]; then
-    return 1
-  fi
-  local line key value
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    line="${line%%#*}"
-    line="$(trim "${line}")"
-    [[ -z "${line}" ]] && continue
-    if [[ "${line}" == *"="* ]]; then
-      key="$(trim "${line%%=*}")"
-      value="$(trim "${line#*=}")"
-      key="$(printf '%s' "${key}" | tr '[:upper:]' '[:lower:]')"
-      case "${key}" in
-        ownership_commitment)
-          FILE_PAYOUT="${value}"
-          if [[ "${address_only}" != "address_only" ]]; then
-            PAYOUT="${value}"
-          fi
-          ;;
-        address)
-          ADDRESS="${value}"
-          ;;
-      esac
-    elif [[ "${address_only}" != "address_only" && -z "${PAYOUT}" ]]; then
-      PAYOUT="${line}"
-    fi
-  done < "${PAYOUT_FILE}"
-  if [[ "${address_only}" == "address_only" ]]; then
-    return 0
-  fi
-  normalize_payout
-}
-
-read_wallet_address() {
-  local out
-  out="$(./q512-wallet address --wallet="${WALLET}")" || return 1
-  ADDRESS="$(printf '%s\n' "${out}" | sed -n 's/^address=//p' | head -n1 | tr -d '\r')"
-  PAYOUT="$(printf '%s\n' "${out}" | sed -n 's/^ownership_commitment=//p' | head -n1 | tr -d '\r')"
-  ADDRESS="$(trim "${ADDRESS}")"
-  normalize_payout
-}
-
-if [[ -n "${PAYOUT}" ]]; then
-  if ! normalize_payout; then
-    echo "The PAYOUT value must be exactly 64 hex characters." >&2
-    exit 1
-  fi
-  echo "Using the PAYOUT value from the environment or this script."
-  saved="${PAYOUT}"
-  if [[ -f "${PAYOUT_FILE}" ]]; then
-    load_payout_file address_only || true
-    # Only keep the printed address if it belongs to this commitment.
-    if [[ -n "${FILE_PAYOUT}" && "${FILE_PAYOUT,,}" != "${saved,,}" ]]; then
-      ADDRESS=""
-    fi
-  fi
-  if [[ -z "${ADDRESS}" && -f "${WALLET}" ]]; then
-    if read_wallet_address && [[ "${PAYOUT,,}" != "${saved,,}" ]]; then
-      ADDRESS=""
-    fi
-  fi
-  PAYOUT="${saved}"
-elif [[ -f "${PAYOUT_FILE}" ]]; then
-  echo "Using payout from ${PAYOUT_FILE}."
-  if ! load_payout_file; then
-    echo "Could not read a 64-hex ownership_commitment from ${PAYOUT_FILE}." >&2
-    echo "Delete that file to rebuild it from ${WALLET}, or set PAYOUT." >&2
-    exit 1
-  fi
-  if [[ -z "${ADDRESS}" && -f "${WALLET}" ]]; then
-    saved="${PAYOUT}"
-    read_wallet_address || true
-    PAYOUT="${saved}"
-  fi
-else
-  if [[ ! -x ./q512-wallet ]]; then
-    echo "q512-wallet is not in this folder, so a wallet cannot be created automatically." >&2
-    echo "Set PAYOUT to a 64-hex ownership_commitment, or copy q512-wallet here." >&2
-    exit 1
-  fi
-  if [[ ! -f "${WALLET}" ]]; then
-    echo
-    echo "No wallet found. Creating ${WALLET} in this folder."
-    echo "Choose a password and type it when asked. Typing is hidden."
-    echo "Write the password down. There is no recovery."
-    echo
-    if ! ./q512-wallet create --wallet="${WALLET}"; then
-      echo
-      echo "Wallet creation failed. No miner was started." >&2
-      exit 1
-    fi
-    echo
-    echo "Wallet created: ${WALLET}"
-    echo "IMPORTANT: copy ${WALLET} to a USB stick or other backup now."
-    echo "If you lose this file or the password, mined coins cannot be recovered."
-    echo
-  fi
-  if [[ ! -f "${WALLET}" ]]; then
-    echo "Wallet file ${WALLET} was not found." >&2
-    exit 1
-  fi
-  echo "Reading the payout address from ${WALLET} ..."
-  if ! read_wallet_address; then
-    echo "Could not read the address from ${WALLET}." >&2
-    exit 1
-  fi
-  {
-    echo "# Q512 miner payout. Generated by start-miner.sh."
-    echo "# Back up ${WALLET} somewhere safe. There is no password recovery."
-    echo "address=${ADDRESS}"
-    echo "ownership_commitment=${PAYOUT}"
-  } > "${PAYOUT_FILE}"
-  echo "Saved payout to ${PAYOUT_FILE}. Next time you can just run this script."
-fi
-
+PAYOUT="$(printf '%s' "${PAYOUT}" | tr -d ' \t\r\n')"
 if [[ -z "${PAYOUT}" ]]; then
-  echo "No ownership_commitment is available." >&2
+  cat >&2 <<'MSG'
+No payout is set, so the miner was not started.
+
+Set PAYOUT to your own q51... address (or 64-hex ownership_commitment):
+  1. Create a wallet once:   ./q512-wallet create --wallet=my.q5w
+  2. Show its address:       ./q512-wallet address --wallet=my.q5w
+  3. Mine to it:             PAYOUT=q51... ./start-miner.sh
+     (or edit PAYOUT= near the top of this script)
+
+Full steps: README-LINUX.txt in this folder, or the README on the project's GitHub page.
+MSG
   exit 1
 fi
 
-echo
-if [[ -n "${ADDRESS}" ]]; then
-  echo "Mining to ${ADDRESS}"
+PAYOUT_ARG=()
+if [[ "${PAYOUT}" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+  PAYOUT_ARG=(--payout-commitment="${PAYOUT}")
+elif [[ "${PAYOUT}" == q51* ]]; then
+  PAYOUT_ARG=(--payout-address="${PAYOUT}")
 else
-  echo "Mining to ownership_commitment ${PAYOUT}"
+  echo "PAYOUT must be a q51... address or exactly 64 hex characters. See README-LINUX.txt." >&2
+  exit 1
 fi
-echo "Back up ${WALLET} if you have not already. It is the only way to spend mined coins."
-echo
 
 RPCPORT=51213
 if [[ -f q512.conf ]]; then
   while IFS= read -r line || [[ -n "${line}" ]]; do
     line="${line%%#*}"
-    line="$(trim "${line}")"
-    [[ -z "${line}" || "${line}" != *"="* ]] && continue
-    key="$(trim "${line%%=*}")"
-    value="$(trim "${line#*=}")"
-    key="$(printf '%s' "${key}" | tr '[:upper:]' '[:lower:]')"
-    if [[ "${key}" == "rpcport" ]]; then
-      RPCPORT="${value}"
-    fi
+    line="$(printf '%s' "${line}" | tr -d ' \t\r')"
+    [[ "${line}" == rpcport=* ]] && RPCPORT="${line#rpcport=}"
   done < q512.conf
 fi
 
-NICE_CMD=()
 case "${PRIORITY}" in
-  low|idle) NICE_CMD=(nice -n 19) ;;
-  belownormal) NICE_CMD=(nice -n 10) ;;
-  normal|abovenormal|high) ;;
+  low|idle|belownormal|normal|abovenormal|high) ;;
   *)
-    echo "Unknown PRIORITY='${PRIORITY}'. Use low, idle, belownormal, normal, abovenormal or high." >&2
+    echo "Unknown PRIORITY='${PRIORITY}'. Use low, belownormal or normal." >&2
     exit 1
     ;;
 esac
@@ -211,14 +76,14 @@ fi
 # shellcheck disable=SC2206
 EXTRA_ARGS=( ${EXTRA} )
 
-echo "Mining at ${PRIORITY} priority against 127.0.0.1:${RPCPORT} ..."
+echo "Mining to ${PAYOUT} at ${PRIORITY} priority against 127.0.0.1:${RPCPORT} ..."
+echo "Back up your wallet file. It is the only way to spend mined coins."
 echo "Press Ctrl+C to stop."
-# Replace this shell with the miner so a real terminal Ctrl+C (SIGINT)
-# goes to the miner itself, not a wrapper that can keep it running.
-exec "${NICE_CMD[@]}" ./q512-miner \
+# exec so a terminal Ctrl+C goes straight to the miner.
+exec ./q512-miner \
   --rpc-host=127.0.0.1 \
   --rpc-port="${RPCPORT}" \
   --priority="${PRIORITY}" \
   "${THREADARG[@]}" \
   "${EXTRA_ARGS[@]}" \
-  --payout-commitment="${PAYOUT}"
+  "${PAYOUT_ARG[@]}"

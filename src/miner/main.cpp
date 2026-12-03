@@ -126,6 +126,8 @@ bool ApplyPriority(const std::string& priority)
 
 int main(int argc, char** argv)
 {
+    // Flush every line so a GUI reading our stdout through a pipe sees it live.
+    std::cout << std::unitbuf;
     q512::miner::Config config;
     bool help = false;
     if (!q512::miner::ParseConfig(argc, argv, config, help)) {
@@ -134,6 +136,8 @@ int main(int argc, char** argv)
     if (help) {
         std::cout << "Q512 solo miner (QuantumX proof of work, RandomX-based)\n"
                      "q512-miner --rpc-host=127.0.0.1 --rpc-port=51213 --threads=N --payout-commitment=<64 hex>\n"
+                     "  --payout-address=q51...   pay blocks to this q51 address\n"
+                     "  --payout-commitment=HEX   or to this 64-hex ownership_commitment\n"
                      "  --light             force light mode (256 MiB); default is fast mode (about 2.3 GiB)\n"
                      "                      when at least 2.5 GiB of RAM is free\n"
                      "  --no-large-pages    do not try large/huge pages\n"
