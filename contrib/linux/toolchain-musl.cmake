@@ -1,0 +1,20 @@
+# Cross-compile Q512 as a fully static x86_64 musl binary.
+# Set Q512_MUSL_TC to the musl.cc x86_64-linux-musl-native tree and
+# Q512_LINUX_DEPS (or CMAKE_PREFIX_PATH) to the dependency prefix.
+if(NOT DEFINED ENV{Q512_MUSL_TC} AND NOT Q512_MUSL_TC)
+  message(FATAL_ERROR "Set Q512_MUSL_TC to the musl native toolchain directory")
+endif()
+if(NOT Q512_MUSL_TC)
+  set(Q512_MUSL_TC $ENV{Q512_MUSL_TC})
+endif()
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR x86_64)
+set(CMAKE_C_COMPILER ${Q512_MUSL_TC}/bin/x86_64-linux-musl-gcc)
+set(CMAKE_CXX_COMPILER ${Q512_MUSL_TC}/bin/x86_64-linux-musl-g++)
+set(CMAKE_AR ${Q512_MUSL_TC}/bin/x86_64-linux-musl-ar)
+set(CMAKE_RANLIB ${Q512_MUSL_TC}/bin/x86_64-linux-musl-ranlib)
+set(CMAKE_FIND_ROOT_PATH ${Q512_MUSL_TC} $ENV{Q512_LINUX_DEPS})
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)

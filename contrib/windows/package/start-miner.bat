@@ -126,7 +126,7 @@ if exist "q512.conf" (
   )
 )
 echo Mining at %PRIORITY% priority against 127.0.0.1:%RPCPORT% ...
-start "Q512 miner" /%PRIORITY% /b /wait q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=%RPCPORT% %THREADARG% %EXTRA% --payout-commitment=%PAYOUT%
+q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=%RPCPORT% --priority=%PRIORITY% %THREADARG% %EXTRA% --payout-commitment=%PAYOUT%
 echo.
 echo Miner stopped (exit code %ERRORLEVEL%).
 pause

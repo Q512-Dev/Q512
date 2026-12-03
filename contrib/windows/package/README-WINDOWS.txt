@@ -123,12 +123,17 @@ On start the miner prints its mode, for example:
 
 and then, every 5 seconds, a line with the current hashrate:
 
-    height=12 threads=8 hashes=9000 H/s=2950.4
+    threads=8 hashes=9000 H/s=2950.4 height=12
 
-Found blocks print submit={"result":{"status":"accepted",...}}.
+That line keeps counting across blocks, so it still appears when blocks
+are found faster than once every 5 seconds. Found blocks print
+submit={"result":{"status":"accepted",...}}. Press Ctrl+C in the miner
+window to stop it cleanly.
 
 Options
   --threads=N         Mining threads (default: all logical CPUs).
+  --priority=LEVEL    idle, low, belownormal, normal, abovenormal or high.
+                      low/idle is nicest to other programs.
   --light             Force light mode (about 256 MB RAM, much slower).
   --no-large-pages    Do not even try large pages.
   --benchmark=SECONDS Hash locally and print H/s; no node or wallet needed.
@@ -145,8 +150,10 @@ Fast vs light mode
 
 Low priority (keep the PC usable, e.g. on a shared or work laptop)
   start-miner.bat uses PRIORITY=belownormal by default. Use PRIORITY=low for
-  the gentlest setting. From a Command Prompt the same thing is:
-      start "Q512 miner" /low /b /wait q512-miner.exe --threads=4 --payout-commitment=<64 hex>
+  the gentlest setting (Windows idle priority). The script passes this to
+  the miner as --priority, so Ctrl+C in that window still stops it. From a
+  Command Prompt the same thing is:
+      q512-miner.exe --priority=low --threads=4 --payout-commitment=<64 hex>
   You can also use fewer threads (e.g. --threads=4 on an 8-core laptop) to
   leave cores free and run cooler. Task Manager > Details > right-click
   q512-miner.exe > Set priority also works while it runs.

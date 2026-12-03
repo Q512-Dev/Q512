@@ -86,6 +86,13 @@ bool ParseConfig(int argc, char** argv, Config& config, bool& help)
         if (take("--rpc-port=", value)) { std::uint64_t port = 0; if (!ParseUnsigned(value, port) || port == 0 || port > 65535) return false; config.rpc_port = static_cast<std::uint16_t>(port); continue; }
         if (take("--threads=", value)) { std::uint64_t count = 0; if (!ParseUnsigned(value, count) || count == 0 || count > MAX_MINER_THREADS) return false; config.threads = static_cast<std::size_t>(count); continue; }
         if (take("--benchmark=", value)) { std::uint64_t seconds = 0; if (!ParseUnsigned(value, seconds) || seconds == 0 || seconds > 3600) return false; config.benchmark_seconds = seconds; continue; }
+        if (take("--priority=", value)) {
+            if (value == "idle" || value == "low" || value == "belownormal" ||
+                value == "normal" || value == "abovenormal" || value == "high") {
+                config.priority = value; continue;
+            }
+            return false;
+        }
         if (take("--payout-commitment=", value)) { if (!DecodeHexValue(value, LEGACY_OWNER_COMMITMENT_SIZE, config.payout_commitment) || config.payout_commitment.size() != LEGACY_OWNER_COMMITMENT_SIZE) return false; continue; }
         return false;
     }

@@ -19,6 +19,9 @@ struct Config {
     bool light{false};            // --light: force QuantumX light mode (256 MiB)
     bool large_pages{true};       // --no-large-pages turns the attempt off
     std::uint64_t benchmark_seconds{0};  // --benchmark=N: hash locally, no node
+    // --priority=idle|low|belownormal|normal|abovenormal|high
+    // idle and low are the same: lowest CPU priority (Windows IDLE, nice 19).
+    std::string priority{"normal"};
 };
 
 struct Template {
