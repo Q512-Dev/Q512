@@ -118,6 +118,7 @@ public:
 
     bool HasTip() const;
     bool HasBlock(const BlockHash& hash) const;
+    bool GetBlockHeader(const BlockHash& hash, BlockHeader& header) const;
     std::uint64_t Height() const;
     const BlockHash& Tip() const;
     const BlockHeader& TipHeader() const;

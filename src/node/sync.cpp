@@ -860,4 +860,58 @@ bool UpdateNoProgressCounter(
     return true;
 }
 
+
+bool SerializeHeaders(
+    const std::vector<BlockHeader>& headers,
+    bool has_more,
+    Bytes& payload)
+{
+    if (headers.size() > MAX_HEADERS_PER_MESSAGE) {
+        return false;
+    }
+    payload.clear();
+    WriteU32(payload, static_cast<std::uint32_t>(headers.size()));
+    payload.push_back(has_more ? 1 : 0);
+    for (const auto& header : headers) {
+        const Bytes encoded = SerializeBlockHeader(header);
+        if (encoded.empty()) {
+            payload.clear();
+            return false;
+        }
+        payload.insert(payload.end(), encoded.begin(), encoded.end());
+    }
+    return true;
+}
+
+bool DeserializeHeaders(
+    const Bytes& payload,
+    std::vector<BlockHeader>& headers,
+    bool& has_more)
+{
+    headers.clear();
+    has_more = false;
+    if (payload.size() < 5) {
+        return false;
+    }
+    const std::uint32_t count =
+        static_cast<std::uint32_t>(payload[0]) |
+        (static_cast<std::uint32_t>(payload[1]) << 8) |
+        (static_cast<std::uint32_t>(payload[2]) << 16) |
+        (static_cast<std::uint32_t>(payload[3]) << 24);
+    if (count > MAX_HEADERS_PER_MESSAGE) {
+        return false;
+    }
+    has_more = payload[4] != 0;
+    std::size_t offset = 5;
+    headers.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        BlockHeader header{};
+        if (!DeserializeBlockHeader(payload, offset, header)) {
+            return false;
+        }
+        headers.push_back(header);
+    }
+    return offset == payload.size();
+}
+
 } // namespace q512

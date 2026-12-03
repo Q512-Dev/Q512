@@ -241,11 +241,14 @@ std::uint32_t BranchBits(
     std::sort(timestamps.begin(), timestamps.end());
 
     std::uint32_t bits = 0;
+    const std::uint64_t anchor_height = q512::ASERT_BOOTSTRAP_BLOCKS;
+    Q512_REQUIRE(branch.size() > anchor_height);
+    Q512_REQUIRE(branch[anchor_height].header.timestamp >= params.target_spacing);
     Q512_REQUIRE(q512::CalculateASERTWorkRequired(
-        params.genesis_bits,
-        params.genesis_timestamp,
+        branch[anchor_height].header.bits,
+        branch[anchor_height].header.timestamp - params.target_spacing,
         timestamps[1],
-        height - 2,
+        height - 1 - anchor_height,
         params,
         bits));
     return bits;

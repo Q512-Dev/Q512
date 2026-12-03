@@ -12,7 +12,7 @@ int main()
     const auto& params = q512::MainnetParams();
 
     Q512_REQUIRE(params.target_spacing == 120);
-    Q512_REQUIRE(params.asert_half_life == 4 * 60 * 60);
+    Q512_REQUIRE(params.asert_half_life == 60 * 60);
     Q512_REQUIRE(params.pow_limit_bits ==
         q512::TRIVIAL_REGTEST_POW_BITS);
     Q512_REQUIRE(params.initial_subsidy == 25 * q512::COIN);

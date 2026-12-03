@@ -1,5 +1,6 @@
 #include "node/p2p.hpp"
 
+#include "consensus/pow.hpp"
 #include "core/serialize.hpp"
 #include "core/transaction_crypto.hpp"
 #include "crypto/hash.hpp"
@@ -21,7 +22,7 @@ namespace q512 {
 
 namespace {
 
-constexpr std::uint32_t PROTOCOL_VERSION = 2;
+constexpr std::uint32_t PROTOCOL_VERSION = 3;
 constexpr std::size_t COMMAND_SIZE = 12;
 constexpr int LISTEN_BACKLOG = 32;
 constexpr int CONNECT_TIMEOUT_MILLISECONDS = 3000;
@@ -358,6 +359,80 @@ bool DeserializeHello(
     return true;
 }
 
+
+BlockHash HashOfHeader(const BlockHeader& header)
+{
+    return Hash256Bytes(SerializeBlockHeader(header));
+}
+
+bool SerializeAddressList(
+    const std::vector<NetworkEndpoint>& addresses,
+    Bytes& payload)
+{
+    if (addresses.size() > P2P_MAX_ADDR_PER_MESSAGE) {
+        return false;
+    }
+    payload.clear();
+    WriteU32(payload, static_cast<std::uint32_t>(addresses.size()));
+    for (const auto& endpoint : addresses) {
+        if (endpoint.host.empty() || endpoint.host.size() > 253 ||
+            endpoint.port == 0) {
+            return false;
+        }
+        payload.push_back(static_cast<Byte>(endpoint.host.size()));
+        payload.insert(
+            payload.end(),
+            endpoint.host.begin(),
+            endpoint.host.end());
+        payload.push_back(static_cast<Byte>(endpoint.port & 0xff));
+        payload.push_back(static_cast<Byte>((endpoint.port >> 8) & 0xff));
+    }
+    return true;
+}
+
+bool DeserializeAddressList(
+    const Bytes& payload,
+    std::vector<NetworkEndpoint>& addresses)
+{
+    addresses.clear();
+    if (payload.size() < 4) {
+        return false;
+    }
+    const std::uint32_t count =
+        static_cast<std::uint32_t>(payload[0]) |
+        (static_cast<std::uint32_t>(payload[1]) << 8) |
+        (static_cast<std::uint32_t>(payload[2]) << 16) |
+        (static_cast<std::uint32_t>(payload[3]) << 24);
+    if (count > P2P_MAX_ADDR_PER_MESSAGE) {
+        return false;
+    }
+    std::size_t offset = 4;
+    addresses.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (offset >= payload.size()) {
+            return false;
+        }
+        const std::size_t host_len = payload[offset++];
+        if (host_len == 0 || host_len > 253 ||
+            offset + host_len + 2 > payload.size()) {
+            return false;
+        }
+        NetworkEndpoint endpoint;
+        endpoint.host.assign(
+            reinterpret_cast<const char*>(payload.data() + offset),
+            host_len);
+        offset += host_len;
+        endpoint.port = static_cast<std::uint16_t>(
+            payload[offset] | (static_cast<std::uint16_t>(payload[offset + 1]) << 8));
+        offset += 2;
+        if (endpoint.port == 0) {
+            return false;
+        }
+        addresses.push_back(std::move(endpoint));
+    }
+    return offset == payload.size();
+}
+
 } // namespace
 
 struct P2PServer::Peer
@@ -384,6 +459,8 @@ struct P2PServer::Peer
 
     BlockHash last_remote_cursor{};
     unsigned no_progress_rounds{0};
+    bool headers_requested{false};
+    bool headers_complete{false};
 
     std::vector<BlockHash> advertised_inventory{};
 
@@ -854,6 +931,20 @@ bool P2PServer::AddPeer(
             return false;
         }
     }
+    else {
+        std::size_t outbound_count = 0;
+        for (const auto& current : peers_) {
+            if (current && current->fd >= 0 && !current->inbound) {
+                ++outbound_count;
+            }
+        }
+        if (transport_limits_.max_outbound_peers != 0 &&
+            outbound_count >= transport_limits_.max_outbound_peers) {
+            CloseSocket(fd);
+            peer->fd = -1;
+            return false;
+        }
+    }
 
     for (const auto& current : peers_) {
         if (current &&
@@ -866,6 +957,10 @@ bool P2PServer::AddPeer(
     }
 
     peers_.push_back(peer);
+    {
+        std::lock_guard<std::mutex> lock(address_mutex_);
+        RememberAddressLocked(endpoint);
+    }
 
     bool worker_added = false;
 
@@ -1448,29 +1543,8 @@ bool P2PServer::SendRequestedBlocks(
         return false;
     }
 
-    std::size_t search_offset = 0;
-
-    for (const auto& hash : hashes) {
-        const auto found =
-            std::find(
-                peer->advertised_inventory.begin() +
-                    static_cast<std::ptrdiff_t>(
-                        search_offset),
-                peer->advertised_inventory.end(),
-                hash);
-
-        if (found ==
-            peer->advertised_inventory.end()) {
-            return false;
-        }
-
-        search_offset =
-            static_cast<std::size_t>(
-                std::distance(
-                    peer->advertised_inventory.begin(),
-                    found)) + 1;
-    }
-
+    /* Headers-first and unsolicited tip announcements request blocks
+       that were never placed in a compact inv. Serve any block we have. */
     std::vector<Block> batch;
     batch.reserve(hashes.size());
 
@@ -1654,11 +1728,93 @@ bool P2PServer::HandleMessage(
 
         if (tip != local_tip &&
             !peer->inventory_requested &&
+            !peer->headers_requested &&
             peer->expected_blocks.empty() &&
             peer->pending_inventory.empty()) {
-            RequestInventory(peer, BlockHash{});
+            if (!RequestHeaders(peer, BlockHash{})) {
+                RequestInventory(peer, BlockHash{});
+            }
         }
 
+        SendAddresses(peer);
+
+        return true;
+    }
+
+    if (command == "getheaders") {
+        if (!peer->hello_received) {
+            return false;
+        }
+        BlockLocatorRequest request;
+        if (!DeserializeBlockLocatorRequest(payload, request)) {
+            return false;
+        }
+        return SendHeaders(peer, request);
+    }
+
+    if (command == "headers") {
+        if (!peer->hello_received || !peer->headers_requested) {
+            return false;
+        }
+        std::vector<BlockHeader> headers;
+        bool has_more = false;
+        if (!DeserializeHeaders(payload, headers, has_more)) {
+            return false;
+        }
+        peer->headers_requested = false;
+        BlockHash expected_prev{};
+        {
+            std::lock_guard<std::mutex> lock(chain_mutex_);
+            if (!headers.empty()) {
+                if (!chain_.HasBlock(headers.front().previous_block) &&
+                    headers.front().previous_block != BlockHash{}) {
+                    // Keep downloading from a locator if we cannot connect
+                    // this first header yet.
+                }
+            }
+        }
+        std::vector<BlockHash> new_hashes;
+        new_hashes.reserve(headers.size());
+        for (std::size_t i = 0; i < headers.size(); ++i) {
+            const auto& header = headers[i];
+            if (i > 0 && header.previous_block != HashOfHeader(headers[i - 1])) {
+                return false;
+            }
+            if (!CheckProofOfWork(header)) {
+                return false;
+            }
+            new_hashes.push_back(HashOfHeader(header));
+        }
+        peer->pending_inventory.insert(
+            peer->pending_inventory.end(), new_hashes.begin(), new_hashes.end());
+        if (has_more && !new_hashes.empty()) {
+            return RequestHeaders(peer, new_hashes.back());
+        }
+        peer->headers_complete = true;
+        if (peer->expected_blocks.empty()) {
+            RequestNextBlockBatch(peer);
+        }
+        return true;
+    }
+
+    if (command == "getaddr") {
+        if (!peer->hello_received) {
+            return false;
+        }
+        return SendAddresses(peer);
+    }
+
+    if (command == "addr") {
+        if (!peer->hello_received) {
+            return false;
+        }
+        std::vector<NetworkEndpoint> advertised;
+        if (!DeserializeAddressList(payload, advertised)) {
+            return false;
+        }
+        for (const auto& endpoint : advertised) {
+            RememberAddress(endpoint);
+        }
         return true;
     }
 
@@ -1898,23 +2054,21 @@ bool P2PServer::HandleMessage(
             if (result ==
                 BlockProcessingResult::Accepted) {
                 peer->pending_inventory_made_progress = true;
-                // Only relay a block that became the active tip. Relaying
-                // an unconnectable side-chain prefix disconnects peers that
-                // do not yet have the parent.
                 if (chain_.Tip() == BlockHashOf(blocks[i])) {
                     BroadcastBlockExcept(
                         blocks[i],
                         peer);
                 }
+                ProcessOrphans(BlockHashOf(blocks[i]));
             }
             else if (result ==
                      BlockProcessingResult::UnknownParent) {
-                // Keep the connection and fall back to locator sync. Do not
-                // treat a missing ancestor as a protocol violation.
-                if (!peer->inventory_requested &&
-                    peer->pending_inventory.empty()) {
-                    peer->expected_blocks.clear();
-                    RequestInventory(peer, BlockHash{});
+                StoreOrphan(blocks[i]);
+                if (!peer->headers_requested &&
+                    !peer->inventory_requested) {
+                    if (!RequestHeaders(peer, BlockHash{})) {
+                        RequestInventory(peer, BlockHash{});
+                    }
                 }
                 return true;
             }
@@ -1974,15 +2128,18 @@ bool P2PServer::HandleMessage(
                     block,
                     peer);
             }
+            ProcessOrphans(BlockHashOf(block));
             return true;
         }
 
         if (result ==
             BlockProcessingResult::UnknownParent) {
-            if (!peer->inventory_requested &&
-                peer->expected_blocks.empty() &&
-                peer->pending_inventory.empty()) {
-                RequestInventory(peer, BlockHash{});
+            StoreOrphan(block);
+            if (!peer->headers_requested &&
+                !peer->inventory_requested) {
+                if (!RequestHeaders(peer, BlockHash{})) {
+                    RequestInventory(peer, BlockHash{});
+                }
             }
             return true;
         }
@@ -2046,21 +2203,22 @@ void P2PServer::BroadcastBlockExcept(
     const Block& block,
     const std::shared_ptr<Peer>& excluded_peer)
 {
-    std::lock_guard<std::mutex> lock(
-        peers_mutex_);
-
-    for (const auto& peer : peers_) {
-
-        if (!peer ||
-            peer == excluded_peer ||
-            peer->fd < 0 ||
-            !peer->hello_received) {
-            continue;
+    std::vector<std::shared_ptr<Peer>> targets;
+    {
+        std::lock_guard<std::mutex> lock(peers_mutex_);
+        targets.reserve(peers_.size());
+        for (const auto& peer : peers_) {
+            if (!peer ||
+                peer == excluded_peer ||
+                peer->fd < 0 ||
+                !peer->hello_received) {
+                continue;
+            }
+            targets.push_back(peer);
         }
-
-        SendBlock(
-            peer,
-            block);
+    }
+    for (const auto& peer : targets) {
+        SendBlock(peer, block);
     }
 }
 
@@ -2134,6 +2292,188 @@ P2PServer::GetActivePeerWorkerCount() const
 std::size_t P2PServer::GetTransactionAdmissionAttemptCount() const noexcept
 {
     return transaction_admission_attempts_.load(std::memory_order_relaxed);
+}
+
+void P2PServer::RememberAddressLocked(const NetworkEndpoint& endpoint)
+{
+    if (endpoint.host.empty() || endpoint.port == 0) {
+        return;
+    }
+    for (const auto& known : known_addresses_) {
+        if (known == endpoint) {
+            return;
+        }
+    }
+    if (known_addresses_.size() >= P2P_MAX_KNOWN_ADDRESSES) {
+        known_addresses_.erase(known_addresses_.begin());
+    }
+    known_addresses_.push_back(endpoint);
+}
+
+void P2PServer::RememberAddress(const NetworkEndpoint& endpoint)
+{
+    std::lock_guard<std::mutex> lock(address_mutex_);
+    RememberAddressLocked(endpoint);
+}
+
+std::vector<NetworkEndpoint> P2PServer::GetKnownAddresses() const
+{
+    std::lock_guard<std::mutex> lock(address_mutex_);
+    return known_addresses_;
+}
+
+std::size_t P2PServer::GetOutboundPeerCount() const
+{
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    std::size_t count = 0;
+    for (const auto& peer : peers_) {
+        if (peer && peer->fd >= 0 && !peer->inbound) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool P2PServer::RequestHeaders(
+    const std::shared_ptr<Peer>& peer,
+    const BlockHash& start_after)
+{
+    if (!peer ||
+        peer->headers_requested ||
+        !peer->expected_blocks.empty()) {
+        return false;
+    }
+    BlockLocatorRequest request;
+    request.start_after = start_after;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (!BuildBlockLocator(chain_, request.locator)) {
+            return false;
+        }
+    }
+    Bytes payload;
+    if (!SerializeBlockLocatorRequest(request, payload)) {
+        return false;
+    }
+    peer->headers_requested = true;
+    if (!SendMessage(peer, "getheaders", payload)) {
+        peer->headers_requested = false;
+        return false;
+    }
+    return true;
+}
+
+bool P2PServer::SendHeaders(
+    const std::shared_ptr<Peer>& peer,
+    const BlockLocatorRequest& request)
+{
+    BlockInventory inventory;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (!ValidateBlockLocatorRequest(
+                request, chain_.Params().genesis_hash) ||
+            !BuildBlockInventory(chain_, request, inventory)) {
+            return false;
+        }
+    }
+    std::vector<BlockHeader> headers;
+    headers.reserve(inventory.hashes.size());
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        for (const auto& hash : inventory.hashes) {
+            BlockHeader header{};
+            if (!chain_.GetBlockHeader(hash, header)) {
+                return false;
+            }
+            headers.push_back(header);
+            if (headers.size() >= MAX_HEADERS_PER_MESSAGE) {
+                inventory.has_more = true;
+                break;
+            }
+        }
+    }
+    Bytes payload;
+    if (!SerializeHeaders(headers, inventory.has_more, payload)) {
+        return false;
+    }
+    peer->advertised_inventory.clear();
+    peer->advertised_inventory.reserve(headers.size());
+    for (const auto& header : headers) {
+        peer->advertised_inventory.push_back(HashOfHeader(header));
+    }
+    return SendMessage(peer, "headers", payload);
+}
+
+bool P2PServer::SendAddresses(const std::shared_ptr<Peer>& peer)
+{
+    if (!peer) {
+        return false;
+    }
+    std::vector<NetworkEndpoint> advertised;
+    {
+        std::lock_guard<std::mutex> lock(address_mutex_);
+        advertised = known_addresses_;
+    }
+    if (advertised.size() > P2P_MAX_ADDR_PER_MESSAGE) {
+        advertised.erase(
+            advertised.begin(),
+            advertised.begin() + static_cast<std::ptrdiff_t>(
+                advertised.size() - P2P_MAX_ADDR_PER_MESSAGE));
+    }
+    Bytes payload;
+    if (!SerializeAddressList(advertised, payload)) {
+        return advertised.empty();
+    }
+    return SendMessage(peer, "addr", payload);
+}
+
+void P2PServer::StoreOrphan(const Block& block)
+{
+    const BlockHash hash = BlockHashOf(block);
+    std::lock_guard<std::mutex> lock(orphan_mutex_);
+    if (orphans_.count(hash) != 0) {
+        return;
+    }
+    if (orphans_.size() >= P2P_MAX_ORPHAN_BLOCKS) {
+        orphans_.erase(orphans_.begin());
+    }
+    orphans_.emplace(hash, block);
+}
+
+void P2PServer::ProcessOrphans(const BlockHash& parent)
+{
+    std::vector<Block> retry;
+    {
+        std::lock_guard<std::mutex> lock(orphan_mutex_);
+        for (auto it = orphans_.begin(); it != orphans_.end();) {
+            if (it->second.header.previous_block == parent) {
+                retry.push_back(it->second);
+                it = orphans_.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
+    }
+    for (const auto& block : retry) {
+        BlockProcessingResult result;
+        {
+            std::lock_guard<std::mutex> lock(chain_mutex_);
+            if (!handler_) {
+                return;
+            }
+            result = handler_(block);
+        }
+        if (result == BlockProcessingResult::Accepted) {
+            if (chain_.Tip() == BlockHashOf(block)) {
+                BroadcastBlock(block);
+            }
+            ProcessOrphans(BlockHashOf(block));
+        }
+        else if (result == BlockProcessingResult::UnknownParent) {
+            StoreOrphan(block);
+        }
+    }
 }
 
 } // namespace q512

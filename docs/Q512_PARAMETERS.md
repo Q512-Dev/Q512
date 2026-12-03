@@ -57,7 +57,7 @@ units/byte), so cargo and larger keys are paid for automatically.
 ## Economics (unchanged, open for review)
 
 - 120-second block target, 2 MiB maximum block, per-block ASERT difficulty
-  (14,400 s half-life after a three-block bootstrap).
+  (3,600 s / one-hour half-life after a three-block bootstrap; see docs/LAUNCH_CONSENSUS.md).
 - 1 Q512 = 100,000,000 base units.
 - Subsidy 25 Q512, multiplied by 4/5 (floor) every 262,800 blocks, with a
   permanent 1 Q512 tail from height 3,942,000.

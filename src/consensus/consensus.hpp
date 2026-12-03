@@ -14,7 +14,10 @@ constexpr std::uint32_t BLOCK_VERSION = 1;
 constexpr std::uint32_t TRANSACTION_VERSION = 1;
 
 constexpr std::uint64_t TARGET_BLOCK_TIME_SECONDS = 120;
-constexpr std::uint64_t ASERT_HALF_LIFE_SECONDS = 4 * 60 * 60;
+/* One-hour half-life: sized so a 50 kH/s-class CPU joining a 100-150 kH/s
+   genesis (see docs/LAUNCH_CONSENSUS.md) does not produce a burst of
+   instant blocks, while a too-hard start still eases within hours. */
+constexpr std::uint64_t ASERT_HALF_LIFE_SECONDS = 60 * 60;
 constexpr std::size_t ASERT_TIMESTAMP_MEDIAN_WINDOW = 3;
 constexpr std::uint64_t ASERT_BOOTSTRAP_BLOCKS = 3;
 

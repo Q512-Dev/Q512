@@ -31,6 +31,23 @@ Hash256 IntegerToTarget(
     const PowInteger& value
 );
 
+/* Most work wins; equal work breaks ties toward the lexicographically
+   lower block hash so every node picks the same tip without first-seen races. */
+inline bool HasMoreChainWork(
+    const PowInteger& candidate_work,
+    const Hash256& candidate_hash,
+    const PowInteger& incumbent_work,
+    const Hash256& incumbent_hash) noexcept
+{
+    if (candidate_work > incumbent_work) {
+        return true;
+    }
+    if (candidate_work < incumbent_work) {
+        return false;
+    }
+    return candidate_hash < incumbent_hash;
+}
+
 bool CalculateASERTWorkRequired(
     std::uint32_t anchor_bits,
     std::uint64_t anchor_timestamp,

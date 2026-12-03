@@ -19,6 +19,7 @@ struct Config {
     bool light{false};            // --light: force QuantumX light mode (256 MiB)
     bool large_pages{true};       // --no-large-pages turns the attempt off
     std::uint64_t benchmark_seconds{0};  // --benchmark=N: hash locally, no node
+    std::uint64_t benchmark_switch_seconds{0};  // --benchmark-switch=N: rotate job every N s
     // --priority=idle|low|belownormal|normal|abovenormal|high
     // idle and low are the same: lowest CPU priority (Windows IDLE, nice 19).
     std::string priority{"normal"};
@@ -31,8 +32,16 @@ struct Template {
 
 bool ParseConfig(int argc, char** argv, Config& config, bool& help);
 bool ParseTemplateResponse(const std::string& response, Template& block_template);
+bool ParseChainTipResponse(
+    const std::string& response,
+    BlockHash& tip,
+    std::uint64_t& height);
 std::string BuildTemplateRequest(const Bytes& payout_commitment);
 std::string BuildSubmitRequest(const Block& block);
+std::string BuildBlockchainInfoRequest();
+std::string BuildWaitForNewBlockRequest(
+    const BlockHash& tip,
+    std::uint64_t timeout_milliseconds);
 std::uint64_t WorkerNonce(std::uint64_t start, std::size_t worker, std::size_t workers);
 
 enum class SubmitResult { Accepted, Duplicate, SideChain, Rejected, Error };

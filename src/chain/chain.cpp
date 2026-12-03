@@ -333,12 +333,40 @@ std::uint32_t ExpectedBits(
         return 0;
     }
     std::sort(timestamps.begin(), timestamps.end());
+
+    /* Anchor at the last bootstrap block on this branch, not the compiled
+       genesis timestamp. A stale genesis date (or a long pre-launch gap)
+       would otherwise treat the chain as years behind schedule and pin
+       difficulty at the PoW limit, producing a burst of instant blocks. */
+    const BlockIndex* anchor = parent;
+    while (anchor != nullptr &&
+           anchor->height > ASERT_BOOTSTRAP_BLOCKS) {
+        const auto it = blocks.find(anchor->previous);
+        if (it == blocks.end()) {
+            return 0;
+        }
+        anchor = &it->second;
+    }
+    if (anchor == nullptr ||
+        anchor->height != ASERT_BOOTSTRAP_BLOCKS) {
+        return 0;
+    }
+
+    /* The three-sample MTP lags the parent by one block on an ideal
+       schedule. Shifting the anchor time back by one interval keeps
+       error at zero when blocks arrive on time, matching the historical
+       genesis-anchored (height-1) formula. */
+    if (anchor->header.timestamp < params.target_spacing) {
+        return 0;
+    }
+    const std::uint64_t anchor_time =
+        anchor->header.timestamp - params.target_spacing;
     std::uint32_t bits = 0;
     return CalculateASERTWorkRequired(
-               params.genesis_bits,
-               params.genesis_timestamp,
+               anchor->header.bits,
+               anchor_time,
                timestamps[timestamps.size() / 2],
-               parent->height - 1,
+               parent->height - anchor->height,
                params,
                bits)
         ? bits : 0;
@@ -752,7 +780,12 @@ ValidationResult ChainState::PrepareBlock(
     if (!result) return result;
 
     const BlockIndex* tip = FindIndex(tip_hash_);
-    candidate.becomes_active = tip == nullptr || candidate.index.chain_work > tip->chain_work;
+    candidate.becomes_active = tip == nullptr ||
+        HasMoreChainWork(
+            candidate.index.chain_work,
+            candidate.hash,
+            tip->chain_work,
+            tip_hash_);
     if (candidate.becomes_active) {
         active_chain_.reserve(static_cast<std::size_t>(candidate.fork_height + 2) +
                               candidate.connect.size());
@@ -913,9 +946,14 @@ bool ChainState::RecoverFromBlocks(
 
     const BlockIndex* requested = FindIndex(stored_tip);
     if (requested == nullptr) return false;
-    for (const auto& [unused, index] : blocks_) {
-        (void)unused;
-        if (index.chain_work > requested->chain_work) return false;
+    for (const auto& [hash, index] : blocks_) {
+        if (HasMoreChainWork(
+                index.chain_work,
+                hash,
+                requested->chain_work,
+                stored_tip)) {
+            return false;
+        }
     }
 
     std::vector<BlockHash> path;
@@ -938,6 +976,16 @@ bool ChainState::RecoverFromBlocks(
 }
 
 bool ChainState::HasTip() const { return initialized_; }
+bool ChainState::GetBlockHeader(const BlockHash& hash, BlockHeader& header) const
+{
+    const BlockIndex* index = FindIndex(hash);
+    if (index == nullptr) {
+        return false;
+    }
+    header = index->header;
+    return true;
+}
+
 bool ChainState::HasBlock(const BlockHash& hash) const { return FindIndex(hash) != nullptr; }
 
 std::uint64_t ChainState::Height() const

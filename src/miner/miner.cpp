@@ -86,6 +86,7 @@ bool ParseConfig(int argc, char** argv, Config& config, bool& help)
         if (take("--rpc-port=", value)) { std::uint64_t port = 0; if (!ParseUnsigned(value, port) || port == 0 || port > 65535) return false; config.rpc_port = static_cast<std::uint16_t>(port); continue; }
         if (take("--threads=", value)) { std::uint64_t count = 0; if (!ParseUnsigned(value, count) || count == 0 || count > MAX_MINER_THREADS) return false; config.threads = static_cast<std::size_t>(count); continue; }
         if (take("--benchmark=", value)) { std::uint64_t seconds = 0; if (!ParseUnsigned(value, seconds) || seconds == 0 || seconds > 3600) return false; config.benchmark_seconds = seconds; continue; }
+        if (take("--benchmark-switch=", value)) { std::uint64_t seconds = 0; if (!ParseUnsigned(value, seconds) || seconds == 0 || seconds > 60) return false; config.benchmark_switch_seconds = seconds; continue; }
         if (take("--priority=", value)) {
             if (value == "idle" || value == "low" || value == "belownormal" ||
                 value == "normal" || value == "abovenormal" || value == "high") {
@@ -128,6 +129,28 @@ bool ParseTemplateResponse(const std::string& response, Template& block_template
 
 std::string BuildTemplateRequest(const Bytes& payout_commitment) { return "{\"method\":\"getblocktemplate\",\"payoutcommitment\":\"" + Hex(payout_commitment) + "\"}"; }
 std::string BuildSubmitRequest(const Block& block) { return "{\"method\":\"submitblock\",\"block\":\"" + Hex(SerializeBlock(block)) + "\"}"; }
+bool ParseChainTipResponse(const std::string& response, BlockHash& tip, std::uint64_t& height)
+{
+    std::string hash_hex;
+    if (response.find("\"error\"") != std::string::npos ||
+        !JsonString(response, "bestblockhash", hash_hex) ||
+        !JsonU64(response, "height", height)) {
+        return false;
+    }
+    Bytes raw;
+    if (!DecodeHexValue(hash_hex, Hash256{}.size(), raw) || raw.size() != Hash256{}.size()) {
+        return false;
+    }
+    tip = ToHash(raw);
+    return true;
+}
+std::string BuildBlockchainInfoRequest() { return "{\"method\":\"getblockchaininfo\"}"; }
+std::string BuildWaitForNewBlockRequest(const BlockHash& tip, std::uint64_t timeout_milliseconds)
+{
+    Bytes raw(tip.begin(), tip.end());
+    return "{\"method\":\"waitfornewblock\",\"tip\":\"" + Hex(raw) +
+        "\",\"timeout\":" + std::to_string(timeout_milliseconds) + "}";
+}
 std::uint64_t WorkerNonce(std::uint64_t start, std::size_t worker, std::size_t workers) { return start + worker % workers; }
 SubmitResult ClassifySubmitResponse(const std::string& response) { if (response.find("\"status\":\"accepted\"") != std::string::npos) return SubmitResult::Accepted; if (response.find("\"status\":\"duplicate\"") != std::string::npos) return SubmitResult::Duplicate; if (response.find("\"status\":\"side-chain\"") != std::string::npos) return SubmitResult::SideChain; return response.find("\"error\"") != std::string::npos ? SubmitResult::Rejected : SubmitResult::Error; }
 } // namespace q512::miner

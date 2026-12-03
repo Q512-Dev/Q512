@@ -10,6 +10,7 @@
 #include "node/mempool.hpp"
 #include "node/p2p.hpp"
 #include "node/rpc.hpp"
+#include "node/seeds.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -17,8 +18,10 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -190,11 +193,14 @@ bool ParseArguments(
             continue;
         }
 
-        if (argument.rfind("--addnode=", 0) == 0) {
+        if (argument.rfind("--addnode=", 0) == 0 ||
+            argument.rfind("--seed=", 0) == 0) {
             q512::NetworkEndpoint endpoint{};
-            if (!q512::ParseEndpoint(argument.substr(10), endpoint)) {
+            const std::size_t prefix =
+                argument.rfind("--seed=", 0) == 0 ? 7 : 10;
+            if (!q512::ParseEndpoint(argument.substr(prefix), endpoint)) {
                 std::cerr
-                    << "ERROR: invalid --addnode value; expected HOST:PORT or [IPv6]:PORT\n";
+                    << "ERROR: invalid --addnode/--seed value; expected HOST:PORT or [IPv6]:PORT\n";
                 return false;
             }
             config.connect_endpoints.push_back(endpoint);
@@ -264,7 +270,7 @@ bool LoadConfFile(Config& config)
         std::string key = TrimText(line.substr(0, equals));
         const std::string value = TrimText(line.substr(equals + 1));
         for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        if (key == "addnode" || key == "connect") {
+        if (key == "addnode" || key == "connect" || key == "seed") {
             q512::NetworkEndpoint endpoint{};
             if (!q512::ParseEndpoint(value, endpoint)) {
                 std::cerr << "ERROR: " << path << ':' << number << ": invalid " << key << " value\n";
@@ -549,12 +555,13 @@ int main(
 
     std::mutex chain_mutex;
     q512::Mempool mempool;
+    auto tip_notify = std::make_shared<std::function<void(const q512::BlockHash&, std::uint64_t)>>();
 
     q512::P2PServer p2p(
         db,
         chain,
         chain_mutex,
-        [&](const q512::Block& block) {
+        [&, tip_notify](const q512::Block& block) {
             const auto result =
                 q512::AcceptAndPersistBlock(
                     db,
@@ -583,6 +590,10 @@ int main(
                     PrintHash(chain.Tip());
 
                     std::cout << '\n';
+
+                    if (*tip_notify) {
+                        (*tip_notify)(chain.Tip(), chain.Height());
+                    }
                 }
 
             }
@@ -613,6 +624,9 @@ int main(
         chain_mutex,
         p2p,
         mempool);
+    *tip_notify = [&rpc](const q512::BlockHash& tip, std::uint64_t height) {
+        rpc.NotifyTipChanged(tip, height);
+    };
 
     if (!rpc.Start(
             config.rpc_port)) {
@@ -631,6 +645,17 @@ int main(
         << "RPC listening on "
         << config.rpc_port
         << '\n';
+
+    for (const auto& endpoint : config.connect_endpoints) {
+        p2p.RememberAddress(endpoint);
+    }
+    if (config.connect_endpoints.empty() &&
+        q512::IsFinalMainnetLaunchConfiguration(q512::MainnetParams())) {
+        for (const auto& seed : q512::DefaultMainnetSeeds()) {
+            config.connect_endpoints.push_back(seed);
+            p2p.RememberAddress(seed);
+        }
+    }
 
     std::vector<q512::NetworkEndpoint> pending = config.connect_endpoints;
 
@@ -711,6 +736,20 @@ int main(
             }
             else {
                 ++it;
+            }
+        }
+
+        if (p2p.GetOutboundPeerCount() < q512::P2P_MAX_OUTBOUND_PEERS) {
+            for (const auto& endpoint : p2p.GetKnownAddresses()) {
+                if (p2p.GetOutboundPeerCount() >= q512::P2P_MAX_OUTBOUND_PEERS) {
+                    break;
+                }
+                if (p2p.Connect(endpoint)) {
+                    std::cout
+                        << "connected to "
+                        << q512::RenderEndpoint(endpoint)
+                        << " (addr gossip)\n";
+                }
             }
         }
     }

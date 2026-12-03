@@ -26,6 +26,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 #include <unistd.h>
 
@@ -285,11 +286,12 @@ void TestSnapshotUsesAsertNextWork()
     Q512_REQUIRE(snapshot.next_height == 4);
 
     std::uint32_t independently_expected = 0;
+    Q512_REQUIRE(chain.TipHeader().timestamp >= chain.Params().target_spacing);
     Q512_REQUIRE(CalculateASERTWorkRequired(
-        chain.Params().genesis_bits,
-        chain.Params().genesis_timestamp,
+        chain.TipHeader().bits,
+        chain.TipHeader().timestamp - chain.Params().target_spacing,
         anchor_time + 120,
-        2,
+        0,
         chain.Params(),
         independently_expected));
     Q512_REQUIRE(snapshot.next_bits == independently_expected);
@@ -390,7 +392,7 @@ void TestSubmissionAndStaleTemplate()
     Block wrong_parent = active_template.block;
     wrong_parent.header.previous_block.fill(0x91);
     Q512_REQUIRE(rpc.HandleRequest(SubmitRequest(wrong_parent)) ==
-        "{\"error\":\"consensus-invalid\"}");
+        "{\"error\":\"unknown-parent\"}");
 
     Block wrong_bits = active_template.block;
     ++wrong_bits.header.bits;
@@ -912,6 +914,74 @@ void TestSendRawTransaction()
     std::filesystem::remove_all(path);
 }
 
+void TestWaitForNewBlock()
+{
+    const std::string path = TemporaryPath("waitfornewblock");
+    NodeDB db;
+    ChainState chain(MainnetParams());
+    Initialize(db, chain, path);
+    std::mutex chain_mutex;
+    P2PServer p2p(db, chain, chain_mutex,
+        [&](const Block& block) {
+            return AcceptAndPersistBlock(db, chain, block);
+        });
+    Mempool mempool;
+    RPCServer rpc(db, chain, chain_mutex, p2p, mempool);
+
+    const std::string info = rpc.HandleRequest("{\"method\":\"getblockchaininfo\"}");
+    Q512_REQUIRE(info.find("\"bestblockhash\"") != std::string::npos);
+
+    const std::string immediate = rpc.HandleRequest("{\"method\":\"waitfornewblock\"}");
+    Q512_REQUIRE(immediate.find("\"bestblockhash\"") != std::string::npos);
+    Q512_REQUIRE(immediate.find("\"height\"") != std::string::npos);
+
+    const std::string bad = rpc.HandleRequest(
+        "{\"method\":\"waitfornewblock\",\"tip\":\"zz\"}");
+    Q512_REQUIRE(bad == "{\"error\":\"invalid-tip\"}");
+
+    const std::string genesis_hex = Hex(Bytes(chain.Tip().begin(), chain.Tip().end()));
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::string timed_out = rpc.HandleRequest(
+        "{\"method\":\"waitfornewblock\",\"tip\":\"" + genesis_hex +
+        "\",\"timeout\":250}");
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    Q512_REQUIRE(timed_out.find(genesis_hex) != std::string::npos);
+    Q512_REQUIRE(elapsed_ms >= 200);
+    Q512_REQUIRE(elapsed_ms < 2000);
+
+    const std::string stale = rpc.HandleRequest(
+        "{\"method\":\"waitfornewblock\",\"tip\":\"" +
+        std::string(64, 'a') + "\",\"timeout\":5000}");
+    Q512_REQUIRE(stale.find(genesis_hex) != std::string::npos);
+    Q512_REQUIRE(stale.find("\"height\":0") != std::string::npos ||
+        stale.find("\"height\": 0") != std::string::npos);
+
+    std::string waited;
+    std::thread waiter([&] {
+        waited = rpc.HandleRequest(
+            "{\"method\":\"waitfornewblock\",\"tip\":\"" + genesis_hex +
+            "\",\"timeout\":4000}");
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    CoinbaseOnlyBlockTemplate block_template =
+        BuildTemplate(chain, Commitment(0x61), CurrentTime());
+    Mine(block_template.block);
+    const std::string submit = rpc.HandleRequest(SubmitRequest(block_template.block));
+    Q512_REQUIRE(submit.find("\"status\":\"accepted\"") != std::string::npos);
+    waiter.join();
+
+    const std::string new_hex = Hex(Bytes(chain.Tip().begin(), chain.Tip().end()));
+    Q512_REQUIRE(new_hex != genesis_hex);
+    Q512_REQUIRE(waited.find(new_hex) != std::string::npos);
+    Q512_REQUIRE(waited.find("\"height\":1") != std::string::npos);
+
+    db.Close();
+    std::filesystem::remove_all(path);
+}
+
+
 } // namespace
 
 int main()
@@ -922,5 +992,6 @@ int main()
     TestSubmissionAndStaleTemplate();
     TestPersistenceFailureRollback();
     TestSendRawTransaction();
+    TestWaitForNewBlock();
     return 0;
 }

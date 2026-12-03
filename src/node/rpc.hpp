@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -48,6 +50,14 @@ public:
 
     void Stop();
 
+    /* Wake miners waiting in waitfornewblock; call after the active tip moves.
+       The two-argument form does not lock chain_mutex_, so it is safe from a
+       P2P accept callback that already holds that mutex. */
+    void NotifyTipChanged();
+    void NotifyTipChanged(
+        const BlockHash& tip,
+        std::uint64_t height);
+
     /* Socket-independent request dispatch for embedding and focused tests. */
     std::string HandleRequest(
         const std::string& request);
@@ -87,6 +97,9 @@ private:
 
     std::string GetMiningInfo();
 
+    std::string WaitForNewBlock(
+        const std::string& request);
+
     std::string GetBlockTemplate(
         const std::string& request);
 
@@ -122,6 +135,13 @@ private:
 
     mutable std::mutex workers_mutex_;
     std::vector<ClientWorker> client_workers_;
+
+    std::mutex tip_wait_mutex_;
+    std::condition_variable tip_cv_;
+    std::atomic<bool> tip_wait_stop_{false};
+    BlockHash notified_tip_{};
+    std::uint64_t notified_height_{0};
+    std::uint64_t tip_notify_seq_{0};
 };
 
 } // namespace q512

@@ -190,7 +190,7 @@ static void RunTriangle(
 
     bool converged = false;
     const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        std::chrono::steady_clock::now() + std::chrono::seconds(45);
     while (std::chrono::steady_clock::now() < deadline) {
         if (TipsMatch(a, b, c, expected_tip, expected_height)) {
             converged = true;

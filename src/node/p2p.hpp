@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -22,7 +23,11 @@ class Mempool;
 
 inline constexpr std::size_t P2P_MAX_ACTIVE_PEERS = 64;
 inline constexpr std::size_t P2P_MAX_INBOUND_PEERS = 48;
+inline constexpr std::size_t P2P_MAX_OUTBOUND_PEERS = 12;
 inline constexpr std::size_t P2P_MAX_INBOUND_PER_SOURCE = 8;
+inline constexpr std::size_t P2P_MAX_ORPHAN_BLOCKS = 128;
+inline constexpr std::size_t P2P_MAX_ADDR_PER_MESSAGE = 32;
+inline constexpr std::size_t P2P_MAX_KNOWN_ADDRESSES = 1024;
 inline constexpr int P2P_HANDSHAKE_TIMEOUT_MILLISECONDS = 15'000;
 inline constexpr int P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS = 30'000;
 
@@ -30,6 +35,7 @@ struct P2PTransportLimits
 {
     std::size_t max_active_peers{P2P_MAX_ACTIVE_PEERS};
     std::size_t max_inbound_peers{P2P_MAX_INBOUND_PEERS};
+    std::size_t max_outbound_peers{P2P_MAX_OUTBOUND_PEERS};
     std::size_t max_inbound_per_source{P2P_MAX_INBOUND_PER_SOURCE};
     int handshake_timeout_milliseconds{P2P_HANDSHAKE_TIMEOUT_MILLISECONDS};
     int receive_progress_timeout_milliseconds{P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS};
@@ -78,6 +84,12 @@ public:
         const Transaction& transaction);
 
     std::vector<std::string> GetPeerAddresses() const;
+
+    /* Addr-gossip book: remember a peer so outbound slots can be filled. */
+    void RememberAddress(const NetworkEndpoint& endpoint);
+    std::vector<NetworkEndpoint> GetKnownAddresses() const;
+    std::size_t GetOutboundPeerCount() const;
+
 
     std::size_t GetOwnedPeerWorkerCount() const;
 
@@ -151,6 +163,21 @@ private:
         const Block& block,
         const std::shared_ptr<Peer>& excluded_peer);
 
+    bool RequestHeaders(
+        const std::shared_ptr<Peer>& peer,
+        const BlockHash& start_after);
+
+    bool SendHeaders(
+        const std::shared_ptr<Peer>& peer,
+        const BlockLocatorRequest& request);
+
+    bool SendAddresses(
+        const std::shared_ptr<Peer>& peer);
+
+    void StoreOrphan(const Block& block);
+    void ProcessOrphans(const BlockHash& parent);
+    void RememberAddressLocked(const NetworkEndpoint& endpoint);
+
     void BroadcastTransactionExcept(
         const Transaction& transaction,
         const std::shared_ptr<Peer>& excluded_peer);
@@ -203,6 +230,12 @@ private:
     mutable std::mutex lifecycle_mutex_;
     std::mutex operation_mutex_;
     bool running_{false};
+
+    mutable std::mutex address_mutex_;
+    std::vector<NetworkEndpoint> known_addresses_{};
+
+    mutable std::mutex orphan_mutex_;
+    std::map<BlockHash, Block> orphans_{};
 
     std::thread ipv4_accept_thread_;
     std::thread ipv6_accept_thread_;

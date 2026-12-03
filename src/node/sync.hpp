@@ -25,6 +25,7 @@ inline constexpr std::size_t P2P_MAX_WIRE_MESSAGE_SIZE =
 inline constexpr std::size_t MAX_BLOCK_LOCATOR_HASHES = 64;
 inline constexpr std::size_t BLOCK_LOCATOR_DENSE_HASHES = 10;
 inline constexpr std::size_t MAX_INVENTORY_HASHES = 128;
+inline constexpr std::size_t MAX_HEADERS_PER_MESSAGE = 2000;
 inline constexpr std::size_t MAX_BLOCKS_PER_BATCH = 16;
 inline constexpr std::size_t MAX_TRANSACTION_INVENTORY_ENTRIES = 128;
 inline constexpr std::size_t MAX_TRANSACTION_REQUEST_ENTRIES = 32;
@@ -129,6 +130,16 @@ bool DeserializeTransactionRequest(
 bool SerializeBlockBatch(
     const std::vector<Block>& blocks,
     Bytes& payload);
+
+bool SerializeHeaders(
+    const std::vector<BlockHeader>& headers,
+    bool has_more,
+    Bytes& payload);
+
+bool DeserializeHeaders(
+    const Bytes& payload,
+    std::vector<BlockHeader>& headers,
+    bool& has_more);
 
 bool DeserializeBlockBatch(
     const Bytes& payload,

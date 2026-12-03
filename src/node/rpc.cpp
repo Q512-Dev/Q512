@@ -20,6 +20,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -789,6 +790,7 @@ void RPCServer::Stop()
         }
 
         running_ = false;
+        tip_wait_stop_.store(true, std::memory_order_release);
 
         if (listen_fd_ >= 0) {
 
@@ -801,6 +803,8 @@ void RPCServer::Stop()
             listen_fd_ = -1;
         }
     }
+
+    tip_cv_.notify_all();
 
     if (accept_thread_.joinable()) {
         accept_thread_.join();
@@ -1154,6 +1158,12 @@ std::string RPCServer::HandleRequest(
             "getmininginfo") {
 
             return GetMiningInfo();
+        }
+
+        if (method ==
+            "waitfornewblock") {
+
+            return WaitForNewBlock(request);
         }
 
         if (method ==
@@ -1572,6 +1582,10 @@ std::string RPCServer::SubmitBlock(
         propagated = false;
     }
 
+    if (active) {
+        NotifyTipChanged();
+    }
+
     return JsonOk(
         "{\"status\":\"" +
         std::string(active ? "accepted" : "side-chain") +
@@ -1789,6 +1803,91 @@ std::string RPCServer::ScanWalletTransactions(const std::string& request)
     }
     result += "]}";
     return JsonOk(result);
+}
+
+
+void RPCServer::NotifyTipChanged()
+{
+    BlockHash tip{};
+    std::uint64_t height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (chain_.HasTip()) {
+            tip = chain_.Tip();
+            height = chain_.Height();
+        }
+    }
+    NotifyTipChanged(tip, height);
+}
+
+void RPCServer::NotifyTipChanged(
+    const BlockHash& tip,
+    std::uint64_t height)
+{
+    {
+        std::lock_guard<std::mutex> lock(tip_wait_mutex_);
+        notified_tip_ = tip;
+        notified_height_ = height;
+        ++tip_notify_seq_;
+    }
+    tip_cv_.notify_all();
+}
+
+std::string RPCServer::WaitForNewBlock(const std::string& request)
+{
+    BlockHash watch{};
+    bool have_watch = false;
+    std::string tip_hex;
+    if (ExtractString(request, "tip", tip_hex)) {
+        Bytes raw;
+        if (!DecodeHex(tip_hex, 32, raw) || raw.size() != 32) {
+            return JsonError("invalid-tip");
+        }
+        std::copy(raw.begin(), raw.end(), watch.begin());
+        have_watch = true;
+    }
+
+    std::uint64_t timeout_ms = 1000;
+    if (ExtractUnsigned(request, "timeout", timeout_ms) && timeout_ms > 5000) {
+        timeout_ms = 5000;
+    }
+
+    const auto current = [&]() {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        return std::make_pair(chain_.Tip(), chain_.Height());
+    };
+
+    std::uint64_t start_seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(tip_wait_mutex_);
+        start_seq = tip_notify_seq_;
+    }
+
+    auto [tip, height] = current();
+    if (!have_watch || tip != watch) {
+        return JsonOk(
+            "{"
+            "\"height\":" + std::to_string(height) + ","
+            "\"bestblockhash\":\"" + HashToString(tip) + "\""
+            "}");
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() +
+        std::chrono::milliseconds(timeout_ms);
+    {
+        std::unique_lock<std::mutex> lock(tip_wait_mutex_);
+        tip_cv_.wait_until(lock, deadline, [&] {
+            return tip_wait_stop_.load(std::memory_order_acquire) ||
+                tip_notify_seq_ != start_seq;
+        });
+    }
+
+    auto [latest, latest_height] = current();
+    return JsonOk(
+        "{"
+        "\"height\":" + std::to_string(latest_height) + ","
+        "\"bestblockhash\":\"" + HashToString(latest) + "\""
+        "}");
 }
 
 } // namespace q512

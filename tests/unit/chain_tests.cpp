@@ -454,14 +454,15 @@ int main()
 
     /*
      * Both branches are now height 2 with equal cumulative work.
-     * The existing active tip remains selected.
+     * The lexicographically lower tip hash is selected, independent of
+     * which block arrived first.
      */
     Q512_REQUIRE(chain.Height() == 2);
-
-    Q512_REQUIRE(
-        chain.Tip() ==
-        q512::BlockHashOf(block2)
-    );
+    {
+        const auto fork2_hash = q512::BlockHashOf(fork2);
+        const auto block2_hash = q512::BlockHashOf(block2);
+        Q512_REQUIRE(chain.Tip() == (fork2_hash < block2_hash ? fork2_hash : block2_hash));
+    }
 
     /*
      * Extend the fork. It becomes the best chain.

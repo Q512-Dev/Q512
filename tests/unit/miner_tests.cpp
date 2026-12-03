@@ -41,6 +41,17 @@ int main()
     Q512_REQUIRE(q512::miner::ClassifySubmitResponse("{\"result\":{\"status\":\"accepted\"}}") == q512::miner::SubmitResult::Accepted);
     Q512_REQUIRE(q512::miner::ClassifySubmitResponse("{\"error\":\"consensus-invalid\"}") == q512::miner::SubmitResult::Rejected);
 
+    q512::BlockHash tip{};
+    std::uint64_t height = 0;
+    Q512_REQUIRE(q512::miner::ParseChainTipResponse(
+        "{\"result\":{\"height\":12,\"bestblockhash\":\"" + Hex(BytesOf(block.header.previous_block)) + "\"}}",
+        tip, height));
+    Q512_REQUIRE(height == 12 && tip == block.header.previous_block);
+    Q512_REQUIRE(!q512::miner::ParseChainTipResponse("{\"error\":\"method-not-found\"}", tip, height));
+    const std::string wait_req = q512::miner::BuildWaitForNewBlockRequest(block.header.previous_block, 1000);
+    Q512_REQUIRE(wait_req.find("waitfornewblock") != std::string::npos);
+    Q512_REQUIRE(wait_req.find("\"timeout\":1000") != std::string::npos);
+
     RandomXMiningContext context; Q512_REQUIRE(context.Initialize());
     std::unique_ptr<RandomXMiningWorker> first, second; Q512_REQUIRE(context.CreateWorker(first)); Q512_REQUIRE(context.CreateWorker(second));
     Hash256 first_hash{}, second_hash{}, verifier_hash{};

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdlib>
 #include <iomanip>
@@ -138,7 +139,7 @@ int main(int argc, char** argv)
                      "  --no-large-pages    do not try large/huge pages\n"
                      "  --priority=LEVEL    idle|low|belownormal|normal|abovenormal|high\n"
                      "                      low/idle = nicest to other programs (nice 19 / Windows idle)\n"
-                     "  --benchmark=SECONDS hash locally for SECONDS and print H/s (no node needed)\n";
+                     "  --benchmark=SECONDS hash locally for SECONDS and print H/s (no node needed)\n"                     "  --benchmark-switch=SECONDS  during --benchmark, rotate the header every SECONDS\n"                     "                      (keeps VMs/threads; models a 1-2 s live tip change)\n";
         return 0;
     }
     InstallStopSignals();
@@ -179,13 +180,22 @@ int main(int argc, char** argv)
     }
     interruptible.store(true, std::memory_order_release);
     if (config.benchmark_seconds != 0) {
-        std::atomic<std::uint64_t> hashes{0}; std::atomic<bool> stop{false}; std::vector<std::thread> workers;
+        std::atomic<std::uint64_t> hashes{0}; std::atomic<bool> stop{false};
+        std::atomic<std::uint64_t> job_generation{1};
+        std::vector<std::thread> workers;
         for (std::size_t i = 0; i < config.threads; ++i) workers.emplace_back([&, i] {
             std::unique_ptr<q512::RandomXMiningWorker> worker;
             if (!randomx.CreateWorker(worker)) { stop.store(true); return; }
             q512::BlockHeader header{}; header.bits = 0x1d00ffff;
+            std::uint64_t seen = 0;
             std::uint64_t local = 0;
             for (std::uint64_t nonce = i; !stop.load() && !stopping.load(); nonce += config.threads) {
+                const std::uint64_t gen = job_generation.load(std::memory_order_relaxed);
+                if (gen != seen) {
+                    seen = gen;
+                    header.timestamp = gen;
+                    header.nonce = nonce = i;
+                }
                 header.nonce = nonce; q512::Hash256 hash{};
                 if (!worker->Hash(header, hash)) { stop.store(true); break; }
                 if (++local == 16) { hashes.fetch_add(local, std::memory_order_relaxed); local = 0; }
@@ -193,10 +203,16 @@ int main(int argc, char** argv)
             hashes.fetch_add(local, std::memory_order_relaxed);
         });
         const auto begin = std::chrono::steady_clock::now(); std::uint64_t last = 0; auto last_time = begin;
+        auto last_switch = begin;
         while (!stop.load() && !stopping.load()) {
-            InterruptibleSleep(std::chrono::seconds(1));
+            InterruptibleSleep(std::chrono::milliseconds(100));
             const auto now = std::chrono::steady_clock::now();
             if (now - begin >= std::chrono::seconds(config.benchmark_seconds)) break;
+            if (config.benchmark_switch_seconds != 0 &&
+                now - last_switch >= std::chrono::seconds(config.benchmark_switch_seconds)) {
+                job_generation.fetch_add(1, std::memory_order_relaxed);
+                last_switch = now;
+            }
             if (now - last_time >= std::chrono::seconds(5)) {
                 const auto c = hashes.load();
                 std::cout << "H/s=" << std::fixed << std::setprecision(1)
@@ -217,27 +233,24 @@ int main(int argc, char** argv)
         return 0;
     }
 
-    // Session hashrate: keep counting across short jobs so an H/s line still
-    // appears every 5 seconds when blocks are found faster than that.
+    // Live hashrate is hashes divided by wall time since the first job,
+    // including brief template swaps but not the initial dataset build.
+    // (Summing per-thread durations used to report ~1/N of the real rate.)
     std::atomic<std::uint64_t> total_hashes{0};
-    std::atomic<std::uint64_t> hash_ns{0};
+    auto session_start = std::chrono::steady_clock::now();
+    bool session_started = false;
     std::uint64_t last_hashes = 0;
-    std::uint64_t last_hash_ns = 0;
     auto last_report = std::chrono::steady_clock::now();
     std::uint64_t last_height = 0;
-    // H/s is hashes divided by time spent actually hashing, not RPC or
-    // template-wait time, so the number stays meaningful on easy devtest
-    // difficulty where a block can be found in a handful of hashes.
     auto report_rate = [&](bool force) {
+        if (!session_started) return;
         const auto now = std::chrono::steady_clock::now();
         const double wall =
             std::chrono::duration<double>(now - last_report).count();
         if ((!force && wall < 5.0) || wall < 0.2) return;
         const std::uint64_t current = total_hashes.load(std::memory_order_relaxed);
-        const std::uint64_t ns = hash_ns.load(std::memory_order_relaxed);
-        const double hashed = static_cast<double>(ns - last_hash_ns) / 1e9;
-        const double rate = hashed >= 0.0001
-            ? (current - last_hashes) / hashed
+        const double rate = wall >= 0.0001
+            ? (current - last_hashes) / wall
             : 0.0;
         std::cout << "threads=" << config.threads
                   << " hashes=" << current
@@ -246,12 +259,9 @@ int main(int argc, char** argv)
         if (last_height != 0) std::cout << " height=" << last_height;
         std::cout << std::endl;
         last_hashes = current;
-        last_hash_ns = ns;
         last_report = now;
     };
 
-    // Create RandomX workers once and reuse them across templates. Creating a
-    // VM per job hid the real H/s on easy (devtest) difficulty.
     std::vector<std::unique_ptr<q512::RandomXMiningWorker>> pool(config.threads);
     for (std::size_t i = 0; i < config.threads; ++i) {
         if (!randomx.CreateWorker(pool[i])) {
@@ -260,78 +270,210 @@ int main(int argc, char** argv)
         }
     }
 
+    std::mutex job_mutex;
+    std::condition_variable job_cv;
+    q512::miner::Template current_job;
+    std::atomic<std::uint64_t> job_generation{0};
+    std::atomic<bool> solved{false};
+    q512::Block solved_block;
+    std::mutex solution_mutex;
+    std::mutex event_mutex;
+    std::condition_variable event_cv;
+    std::atomic<bool> tip_moved{false};
+
+    std::vector<std::thread> workers;
+    workers.reserve(config.threads);
+    for (std::size_t i = 0; i < config.threads; ++i) {
+        workers.emplace_back([&, i] {
+            q512::RandomXMiningWorker* worker = pool[i].get();
+            std::uint64_t seen = 0;
+            while (!stopping.load(std::memory_order_acquire)) {
+                const std::uint64_t gen = job_generation.load(std::memory_order_acquire);
+                if (gen == 0 || gen == seen) {
+                    std::unique_lock<std::mutex> lock(job_mutex);
+                    job_cv.wait_for(lock, std::chrono::milliseconds(100), [&] {
+                        return stopping.load(std::memory_order_acquire) ||
+                            job_generation.load(std::memory_order_acquire) != seen;
+                    });
+                    continue;
+                }
+                seen = gen;
+                q512::miner::Template job;
+                {
+                    std::lock_guard<std::mutex> lock(job_mutex);
+                    job = current_job;
+                }
+                q512::BlockHeader header = job.block.header;
+                std::uint64_t local = 0;
+                for (std::uint64_t nonce = q512::miner::WorkerNonce(0, i, config.threads);
+                     !stopping.load(std::memory_order_relaxed) &&
+                     !solved.load(std::memory_order_relaxed) &&
+                     job_generation.load(std::memory_order_relaxed) == seen;
+                     nonce += config.threads) {
+                    header.nonce = nonce;
+                    q512::Hash256 hash{};
+                    if (!worker->Hash(header, hash)) {
+                        solved.store(true, std::memory_order_release);
+                        break;
+                    }
+                    if (++local == 16) {
+                        total_hashes.fetch_add(local, std::memory_order_relaxed);
+                        local = 0;
+                    }
+                    if (q512::HashMeetsProofTarget(header.bits, hash) &&
+                        !solved.exchange(true, std::memory_order_acq_rel)) {
+                        std::lock_guard<std::mutex> lock(solution_mutex);
+                        solved_block = job.block;
+                        solved_block.header.nonce = nonce;
+                        job_cv.notify_all();
+                        event_cv.notify_all();
+                        break;
+                    }
+                }
+                if (local != 0) {
+                    total_hashes.fetch_add(local, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+
+    const auto publish_job = [&](q512::miner::Template job) {
+        {
+            std::lock_guard<std::mutex> lock(job_mutex);
+            current_job = std::move(job);
+            last_height = current_job.height;
+            solved.store(false, std::memory_order_release);
+            job_generation.fetch_add(1, std::memory_order_release);
+        }
+        job_cv.notify_all();
+        if (!session_started) {
+            session_start = std::chrono::steady_clock::now();
+            last_report = session_start;
+            session_started = true;
+        }
+    };
+
+    auto fetch_template = [&](q512::miner::Template& job) -> bool {
+        std::string response;
+        return rpc.Call(
+                   q512::miner::BuildTemplateRequest(config.payout_commitment),
+                   response) &&
+            q512::miner::ParseTemplateResponse(response, job);
+    };
+
+    std::thread tip_watcher([&] {
+        q512::miner::RpcClient watcher(config.rpc_host, config.rpc_port, 15000);
+        watcher.SetCancelFlag(&stopping);
+        bool longpoll_ok = true;
+        std::uint64_t seen = 0;
+        q512::BlockHash watch{};
+        while (!stopping.load(std::memory_order_acquire)) {
+            const std::uint64_t gen = job_generation.load(std::memory_order_acquire);
+            if (gen == 0) {
+                InterruptibleSleep(std::chrono::milliseconds(50));
+                continue;
+            }
+            if (gen != seen) {
+                std::lock_guard<std::mutex> lock(job_mutex);
+                watch = current_job.block.header.previous_block;
+                seen = gen;
+            }
+            std::string response;
+            q512::BlockHash tip{};
+            std::uint64_t height = 0;
+            bool changed = false;
+            if (longpoll_ok) {
+                if (watcher.Call(
+                        q512::miner::BuildWaitForNewBlockRequest(watch, 1000),
+                        response) &&
+                    q512::miner::ParseChainTipResponse(response, tip, height)) {
+                    changed = tip != watch;
+                }
+                else if (!stopping.load(std::memory_order_acquire)) {
+                    longpoll_ok = false;
+                }
+            }
+            if (!longpoll_ok) {
+                response.clear();
+                if (watcher.Call(q512::miner::BuildBlockchainInfoRequest(), response) &&
+                    q512::miner::ParseChainTipResponse(response, tip, height)) {
+                    changed = tip != watch;
+                }
+                if (!changed && !stopping.load(std::memory_order_acquire)) {
+                    InterruptibleSleep(std::chrono::milliseconds(150));
+                }
+            }
+            if (changed &&
+                job_generation.load(std::memory_order_acquire) == seen) {
+                tip_moved.store(true, std::memory_order_release);
+                event_cv.notify_all();
+            }
+        }
+    });
+
     while (!stopping.load()) {
-        std::string response; q512::miner::Template job;
-        if (!rpc.Call(q512::miner::BuildTemplateRequest(config.payout_commitment), response) ||
-            !q512::miner::ParseTemplateResponse(response, job)) {
+        q512::miner::Template job;
+        if (!fetch_template(job)) {
             if (stopping.load()) break;
             std::cerr << "template unavailable\n";
             report_rate(false);
-            InterruptibleSleep(std::chrono::seconds(2));
+            InterruptibleSleep(std::chrono::milliseconds(200));
             continue;
         }
-        last_height = job.height;
-        std::atomic<bool> cancelled{false}, solved{false};
-        q512::Block solved_block; std::mutex solution_mutex; std::vector<std::thread> workers;
-        for (std::size_t i = 0; i < config.threads; ++i) workers.emplace_back([&, i] {
-            q512::RandomXMiningWorker* worker = pool[i].get();
-            q512::BlockHeader header = job.block.header;
-            std::uint64_t local = 0;
-            const auto hash_started = std::chrono::steady_clock::now();
-            for (std::uint64_t nonce = q512::miner::WorkerNonce(0, i, config.threads);
-                 !cancelled.load() && !stopping.load();
-                 nonce += config.threads) {
-                header.nonce = nonce; q512::Hash256 hash{};
-                if (!worker->Hash(header, hash)) { cancelled.store(true); break; }
-                if (++local == 16) {
-                    total_hashes.fetch_add(local, std::memory_order_relaxed);
-                    local = 0;
-                }
-                if (q512::HashMeetsProofTarget(header.bits, hash) && !solved.exchange(true)) {
+        tip_moved.store(false, std::memory_order_release);
+        publish_job(std::move(job));
+
+        while (!stopping.load()) {
+            if (solved.load(std::memory_order_acquire)) {
+                q512::Block found;
+                {
                     std::lock_guard<std::mutex> lock(solution_mutex);
-                    solved_block = job.block;
-                    solved_block.header.nonce = nonce;
-                    cancelled.store(true);
-                    break;
+                    found = solved_block;
                 }
+                // Retire this job immediately so workers swap the blob/nonce
+                // range as soon as the next template is published, instead of
+                // joining and respawning threads.
+                job_generation.fetch_add(1, std::memory_order_release);
+                job_cv.notify_all();
+                event_cv.notify_all();
+                if (!stopping.load()) {
+                    std::string submission;
+                    const bool ok = rpc.Call(
+                        q512::miner::BuildSubmitRequest(found), submission);
+                    const auto now = std::chrono::steady_clock::now();
+                    const std::uint64_t current =
+                        total_hashes.load(std::memory_order_relaxed);
+                    const double wall = session_started
+                        ? std::chrono::duration<double>(now - last_report).count()
+                        : 0.0;
+                    std::cout << "height=" << last_height
+                              << " hashes=" << current;
+                    if (wall >= 0.0001) {
+                        std::cout << " H/s=" << std::fixed << std::setprecision(1)
+                                  << (current - last_hashes) / wall
+                                  << std::defaultfloat;
+                    }
+                    std::cout << " submit=" << (ok ? submission : "rpc-error") << '\n';
+                }
+                break;
             }
-            if (local != 0) total_hashes.fetch_add(local, std::memory_order_relaxed);
-            hash_ns.fetch_add(
-                static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - hash_started)
-                        .count()),
-                std::memory_order_relaxed);
-        });
-        const auto started = std::chrono::steady_clock::now();
-        while (!cancelled.load() && !stopping.load()) {
-            InterruptibleSleep(std::chrono::seconds(1));
-            if (stopping.load()) break;
+            if (tip_moved.exchange(false, std::memory_order_acq_rel)) {
+                break;
+            }
             report_rate(false);
-            if (std::chrono::steady_clock::now() - started >= std::chrono::seconds(10))
-                cancelled.store(true);
-        }
-        cancelled.store(true);
-        for (auto& worker : workers) worker.join();
-        report_rate(false);
-        // Skip a new RPC if the user already asked us to stop; a found
-        // block can be submitted on the next run.
-        if (solved.load() && !stopping.load()) {
-            std::string submission;
-            const bool ok = rpc.Call(q512::miner::BuildSubmitRequest(solved_block), submission);
-            const std::uint64_t current = total_hashes.load(std::memory_order_relaxed);
-            const std::uint64_t ns = hash_ns.load(std::memory_order_relaxed);
-            const double hashed = static_cast<double>(ns - last_hash_ns) / 1e9;
-            std::cout << "height=" << job.height
-                      << " hashes=" << current;
-            if (hashed >= 0.0001) {
-                std::cout << " H/s=" << std::fixed << std::setprecision(1)
-                          << (current - last_hashes) / hashed
-                          << std::defaultfloat;
-            }
-            std::cout << " submit=" << (ok ? submission : "rpc-error") << '\n';
+            std::unique_lock<std::mutex> lock(event_mutex);
+            event_cv.wait_for(lock, std::chrono::milliseconds(200), [&] {
+                return stopping.load(std::memory_order_acquire) ||
+                    solved.load(std::memory_order_acquire) ||
+                    tip_moved.load(std::memory_order_acquire);
+            });
         }
     }
+
+    event_cv.notify_all();
+    job_cv.notify_all();
+    if (tip_watcher.joinable()) tip_watcher.join();
+    for (auto& worker : workers) worker.join();
     report_rate(true);
     if (stopping.load()) {
         std::cerr << "stopped\n";
