@@ -212,16 +212,13 @@ fi
 EXTRA_ARGS=( ${EXTRA} )
 
 echo "Mining at ${PRIORITY} priority against 127.0.0.1:${RPCPORT} ..."
-set +e
-"${NICE_CMD[@]}" ./q512-miner \
+echo "Press Ctrl+C to stop."
+# Replace this shell with the miner so a real terminal Ctrl+C (SIGINT)
+# goes to the miner itself, not a wrapper that can keep it running.
+exec "${NICE_CMD[@]}" ./q512-miner \
   --rpc-host=127.0.0.1 \
   --rpc-port="${RPCPORT}" \
   --priority="${PRIORITY}" \
   "${THREADARG[@]}" \
   "${EXTRA_ARGS[@]}" \
   --payout-commitment="${PAYOUT}"
-status=$?
-set -e
-echo
-echo "Miner stopped (exit code ${status})."
-exit "${status}"

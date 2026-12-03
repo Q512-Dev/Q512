@@ -25,7 +25,9 @@
 #else
 #include <sys/resource.h>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
+#include <signal.h>
 #endif
 
 namespace {
@@ -56,6 +58,37 @@ BOOL WINAPI ConsoleHandler(DWORD type)
     return FALSE;
 }
 #endif
+
+void InterruptibleSleep(std::chrono::milliseconds duration)
+{
+    const auto deadline = std::chrono::steady_clock::now() + duration;
+    while (!stopping.load(std::memory_order_acquire)) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return;
+        auto slice = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
+        if (slice > std::chrono::milliseconds(100)) slice = std::chrono::milliseconds(100);
+        if (slice.count() < 1) return;
+        std::this_thread::sleep_for(slice);
+    }
+}
+
+void InstallStopSignals()
+{
+#ifdef _WIN32
+    std::signal(SIGINT, Stop);
+    std::signal(SIGTERM, Stop);
+    SetConsoleCtrlHandler(ConsoleHandler, TRUE);
+#else
+    // No SA_RESTART: blocking RPC poll/recv must return EINTR so Ctrl+C
+    // is not absorbed by a restarted syscall.
+    struct sigaction action {};
+    action.sa_handler = Stop;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+#endif
+}
 
 bool ApplyPriority(const std::string& priority)
 {
@@ -108,17 +141,14 @@ int main(int argc, char** argv)
                      "  --benchmark=SECONDS hash locally for SECONDS and print H/s (no node needed)\n";
         return 0;
     }
-    std::signal(SIGINT, Stop);
-    std::signal(SIGTERM, Stop);
-#ifdef _WIN32
-    SetConsoleCtrlHandler(ConsoleHandler, TRUE);
-#endif
+    InstallStopSignals();
     ApplyPriority(config.priority);
     if (config.priority != "normal") {
         std::cout << "priority=" << config.priority << '\n';
     }
 
     q512::miner::RpcClient rpc(config.rpc_host, config.rpc_port);
+    rpc.SetCancelFlag(&stopping);
     q512::RandomXMiningContext randomx;
     {
         q512::RandomXMiningOptions options;
@@ -164,7 +194,7 @@ int main(int argc, char** argv)
         });
         const auto begin = std::chrono::steady_clock::now(); std::uint64_t last = 0; auto last_time = begin;
         while (!stop.load() && !stopping.load()) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            InterruptibleSleep(std::chrono::seconds(1));
             const auto now = std::chrono::steady_clock::now();
             if (now - begin >= std::chrono::seconds(config.benchmark_seconds)) break;
             if (now - last_time >= std::chrono::seconds(5)) {
@@ -180,6 +210,10 @@ int main(int argc, char** argv)
         std::cout << "benchmark threads=" << config.threads << " hashes=" << hashes.load()
                   << " seconds=" << std::fixed << std::setprecision(1) << total
                   << " H/s=" << hashes.load() / total << '\n';
+        if (stopping.load()) {
+            std::cerr << "stopped\n";
+            return 130;
+        }
         return 0;
     }
 
@@ -230,9 +264,10 @@ int main(int argc, char** argv)
         std::string response; q512::miner::Template job;
         if (!rpc.Call(q512::miner::BuildTemplateRequest(config.payout_commitment), response) ||
             !q512::miner::ParseTemplateResponse(response, job)) {
+            if (stopping.load()) break;
             std::cerr << "template unavailable\n";
             report_rate(false);
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            InterruptibleSleep(std::chrono::seconds(2));
             continue;
         }
         last_height = job.height;
@@ -270,7 +305,8 @@ int main(int argc, char** argv)
         });
         const auto started = std::chrono::steady_clock::now();
         while (!cancelled.load() && !stopping.load()) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
+            InterruptibleSleep(std::chrono::seconds(1));
+            if (stopping.load()) break;
             report_rate(false);
             if (std::chrono::steady_clock::now() - started >= std::chrono::seconds(10))
                 cancelled.store(true);
@@ -278,7 +314,9 @@ int main(int argc, char** argv)
         cancelled.store(true);
         for (auto& worker : workers) worker.join();
         report_rate(false);
-        if (solved.load()) {
+        // Skip a new RPC if the user already asked us to stop; a found
+        // block can be submitted on the next run.
+        if (solved.load() && !stopping.load()) {
             std::string submission;
             const bool ok = rpc.Call(q512::miner::BuildSubmitRequest(solved_block), submission);
             const std::uint64_t current = total_hashes.load(std::memory_order_relaxed);
@@ -295,5 +333,9 @@ int main(int argc, char** argv)
         }
     }
     report_rate(true);
+    if (stopping.load()) {
+        std::cerr << "stopped\n";
+        return 130;
+    }
     return 0;
 }
