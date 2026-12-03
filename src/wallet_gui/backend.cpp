@@ -1,5 +1,7 @@
 #include "wallet_gui/backend.hpp"
 
+#include <cstdlib>
+
 #include "consensus/consensus.hpp"
 #include "core/address.hpp"
 #include "core/serialize.hpp"
@@ -521,6 +523,54 @@ bool UnloadCargo(Wallet& wallet, std::uint16_t rpc_port, const std::string& pass
         start = next;
     } while (start <= tip);
     return true;
+}
+
+bool ParseMinerLine(const std::string& line, double& hs, std::uint64_t& hashes, bool& have_hs, bool& have_hashes)
+{
+    have_hs = false;
+    have_hashes = false;
+    auto value_of = [&](const std::string& key, std::string& value) -> bool {
+        std::size_t at = 0;
+        while ((at = line.find(key + "=", at)) != std::string::npos) {
+            if (at == 0 || line[at - 1] == ' ') {
+                const std::size_t begin = at + key.size() + 1;
+                const std::size_t end = line.find(' ', begin);
+                value = line.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+                return !value.empty();
+            }
+            at += key.size();
+        }
+        return false;
+    };
+    std::string value;
+    if (value_of("H/s", value)) {
+        char* end = nullptr;
+        const double parsed = std::strtod(value.c_str(), &end);
+        if (end != value.c_str() && parsed >= 0.0) {
+            hs = parsed;
+            have_hs = true;
+        }
+    }
+    if (value_of("hashes", value)) {
+        char* end = nullptr;
+        const unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
+        if (end != value.c_str()) {
+            hashes = static_cast<std::uint64_t>(parsed);
+            have_hashes = true;
+        }
+    }
+    return have_hs || have_hashes;
+}
+
+MinerSubmitKind ParseMinerSubmit(const std::string& line)
+{
+    std::string value;
+    std::size_t at = line.find("submit=");
+    if (at == std::string::npos) return MinerSubmitKind::None;
+    const std::string rest = line.substr(at + 7);
+    if (rest.find("accepted") != std::string::npos) return MinerSubmitKind::Accepted;
+    if (rest.find("side-chain") != std::string::npos) return MinerSubmitKind::SideChain;
+    return MinerSubmitKind::Other;
 }
 
 } // namespace q512::gui

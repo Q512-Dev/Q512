@@ -158,6 +158,29 @@ void Conf()
     std::filesystem::remove(path);
 }
 
+void MinerLines()
+{
+    double hs = 0;
+    std::uint64_t hashes = 0;
+    bool have_hs = false, have_hashes = false;
+    Q512_REQUIRE(ParseMinerLine(
+        "threads=16 hashes=1708 H/s=1994.2 height=84", hs, hashes, have_hs, have_hashes));
+    Q512_REQUIRE(have_hs && have_hashes && hs > 1994.1 && hs < 1994.3 && hashes == 1708);
+    Q512_REQUIRE(ParseMinerLine(
+        "height=84 hashes=1708 H/s=355.6 submit=accepted", hs, hashes, have_hs, have_hashes));
+    Q512_REQUIRE(have_hs && have_hashes && hs > 355.5 && hs < 355.7 && hashes == 1708);
+    Q512_REQUIRE(ParseMinerSubmit("height=84 hashes=1708 H/s=355.6 submit=accepted") ==
+        MinerSubmitKind::Accepted);
+    Q512_REQUIRE(ParseMinerSubmit("height=84 hashes=9 H/s=10.0 submit=side-chain") ==
+        MinerSubmitKind::SideChain);
+    Q512_REQUIRE(ParseMinerSubmit(
+        "height=1 hashes=2 H/s=3.0 submit={\"result\":{\"status\":\"accepted\"}}") ==
+        MinerSubmitKind::Accepted);
+    Q512_REQUIRE(ParseMinerSubmit("threads=16 hashes=9 H/s=10.0") == MinerSubmitKind::None);
+    Q512_REQUIRE(!ParseMinerLine("mode=fast large_pages=off init=3.2s threads=16",
+                                  hs, hashes, have_hs, have_hashes));
+}
+
 void Payout()
 {
     Bytes commitment;
@@ -177,6 +200,7 @@ int main()
     Coins();
     Console();
     Conf();
+    MinerLines();
     Payout();
     std::puts("wallet gui logic tests passed");
     return 0;

@@ -40,6 +40,11 @@ std::string HexOf(const Bytes& bytes);
 std::string HexOf(const Hash256& hash);
 // Accepts a q51 address or 64 hex characters.
 bool ParsePayout(const std::string& text, Bytes& commitment);
+// Miner stdout: both the 5 s aggregate "threads=N hashes=H H/s=R"
+// and the per-block "height=N hashes=H H/s=R submit=..." lines.
+bool ParseMinerLine(const std::string& line, double& hs, std::uint64_t& hashes, bool& have_hs, bool& have_hashes);
+enum class MinerSubmitKind { None, Accepted, SideChain, Other };
+MinerSubmitKind ParseMinerSubmit(const std::string& line);
 std::string JsonField(const std::string& json, const std::string& key); // raw value text
 std::string PrettyJson(const std::string& json);
 // "getblock hash=ab.." -> {"method":"getblock","hash":"ab.."}; raw JSON passes through.

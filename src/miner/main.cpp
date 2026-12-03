@@ -311,7 +311,6 @@ int main(int argc, char** argv)
                 std::uint64_t local = 0;
                 for (std::uint64_t nonce = q512::miner::WorkerNonce(0, i, config.threads);
                      !stopping.load(std::memory_order_relaxed) &&
-                     !solved.load(std::memory_order_relaxed) &&
                      job_generation.load(std::memory_order_relaxed) == seen;
                      nonce += config.threads) {
                     header.nonce = nonce;
@@ -434,11 +433,11 @@ int main(int argc, char** argv)
                     std::lock_guard<std::mutex> lock(solution_mutex);
                     found = solved_block;
                 }
-                // Retire this job immediately so workers swap the blob/nonce
-                // range as soon as the next template is published, instead of
-                // joining and respawning threads.
-                job_generation.fetch_add(1, std::memory_order_release);
-                job_cv.notify_all();
+                // Leave workers hashing this job until the next template is
+                // published. Retiring the job first used to idle every thread
+                // for the whole submit + getblocktemplate round trip, which
+                // crushed live H/s whenever blocks came in faster than a few
+                // seconds (easy launch / devtest difficulty, or a slow pipe).
                 event_cv.notify_all();
                 if (!stopping.load()) {
                     std::string submission;
@@ -456,8 +455,27 @@ int main(int argc, char** argv)
                         std::cout << " H/s=" << std::fixed << std::setprecision(1)
                                   << (current - last_hashes) / wall
                                   << std::defaultfloat;
+                        if (wall >= 0.2) {
+                            last_hashes = current;
+                            last_report = now;
+                        }
                     }
-                    std::cout << " submit=" << (ok ? submission : "rpc-error") << '\n';
+                    // Short status only: dumping the full RPC body used to
+                    // stall a piped GUI on every block (and hid the H/s line).
+                    const auto kind = ok
+                        ? q512::miner::ClassifySubmitResponse(submission)
+                        : q512::miner::SubmitResult::Error;
+                    const char* label = "rpc-error";
+                    if (ok) {
+                        switch (kind) {
+                        case q512::miner::SubmitResult::Accepted: label = "accepted"; break;
+                        case q512::miner::SubmitResult::SideChain: label = "side-chain"; break;
+                        case q512::miner::SubmitResult::Duplicate: label = "duplicate"; break;
+                        case q512::miner::SubmitResult::Rejected: label = "rejected"; break;
+                        case q512::miner::SubmitResult::Error: label = "rpc-error"; break;
+                        }
+                    }
+                    std::cout << " submit=" << label << std::endl;
                 }
                 break;
             }

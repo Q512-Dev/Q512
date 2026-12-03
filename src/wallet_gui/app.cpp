@@ -70,22 +70,6 @@ std::string FormatRate(double hs)
     return buffer;
 }
 
-// Pull "key=value" out of a miner output line.
-bool LineValue(const std::string& line, const std::string& key, std::string& value)
-{
-    std::size_t at = 0;
-    while ((at = line.find(key + "=", at)) != std::string::npos) {
-        if (at == 0 || line[at - 1] == ' ') {
-            const std::size_t begin = at + key.size() + 1;
-            const std::size_t end = line.find(' ', begin);
-            value = line.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
-            return true;
-        }
-        at += key.size();
-    }
-    return false;
-}
-
 void PushLog(std::deque<std::string>& log, std::string line)
 {
     log.push_back(std::move(line));
@@ -257,17 +241,23 @@ void App::PumpProcesses()
 {
     for (auto& line : node_.TakeLines()) PushLog(node_log_, std::move(line));
     for (auto& line : miner_.TakeLines()) {
-        std::string value;
-        // The 5-second aggregate line: "threads=N hashes=H H/s=R [height=..]"
-        if (line.rfind("threads=", 0) == 0 && LineValue(line, "H/s", value)) {
-            miner_hs_ = std::atof(value.c_str());
-            hs_history_.push_back(static_cast<float>(miner_hs_));
-            if (hs_history_.size() > 120) hs_history_.erase(hs_history_.begin());
-            if (LineValue(line, "hashes", value)) miner_hashes_ = std::strtoull(value.c_str(), nullptr, 10);
+        // Accept both "threads=N hashes=H H/s=R" and "height=N hashes=H H/s=R submit=...".
+        // On a fast (easy-PoW) chain the 5 s aggregate line is often never printed.
+        double hs = 0;
+        std::uint64_t hashes = 0;
+        bool have_hs = false, have_hashes = false;
+        if (ParseMinerLine(line, hs, hashes, have_hs, have_hashes)) {
+            if (have_hs) {
+                miner_hs_ = hs;
+                hs_history_.push_back(static_cast<float>(miner_hs_));
+                if (hs_history_.size() > 120) hs_history_.erase(hs_history_.begin());
+            }
+            if (have_hashes) miner_hashes_ = hashes;
         }
-        if (LineValue(line, "submit", value)) {
-            if (line.find("\"accepted\"") != std::string::npos) ++blocks_accepted_;
-            else if (line.find("side-chain") != std::string::npos) ++blocks_side_;
+        switch (ParseMinerSubmit(line)) {
+        case MinerSubmitKind::Accepted: ++blocks_accepted_; break;
+        case MinerSubmitKind::SideChain: ++blocks_side_; break;
+        default: break;
         }
         PushLog(miner_log_, std::move(line));
     }

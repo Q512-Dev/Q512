@@ -208,7 +208,7 @@ void ChildProcess::PushText(const char* data, std::size_t size)
             partial_.clear();
             while (lines_.size() > 4000) lines_.pop_front();
         }
-        else if (partial_.size() < 4096) {
+        else if (partial_.size() < 16384) {
             partial_.push_back(c);
         }
     }
@@ -231,7 +231,7 @@ bool ChildProcess::Start(const std::string& program, const std::vector<std::stri
     if (reader_.joinable()) reader_.join();
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE read_end = nullptr, write_end = nullptr;
-    if (!CreatePipe(&read_end, &write_end, &sa, 0)) { error = "CreatePipe failed"; return false; }
+    if (!CreatePipe(&read_end, &write_end, &sa, 1 << 16)) { error = "CreatePipe failed"; return false; }
     SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{};
     si.cb = sizeof si;
