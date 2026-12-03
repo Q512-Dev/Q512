@@ -61,4 +61,4 @@ ctest --test-dir build-devnet -L integration --output-on-failure
 
 ## License
 
-TODO: license not yet chosen.
+MIT. See [LICENSE](LICENSE).
