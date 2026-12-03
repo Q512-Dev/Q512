@@ -73,6 +73,9 @@ bool ParseConfig(int argc, char** argv, Config& config, bool& help)
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help") { help = true; return true; }
+        if (arg == "--light") { config.light = true; continue; }
+        if (arg == "--fast") { config.light = false; continue; }
+        if (arg == "--no-large-pages") { config.large_pages = false; continue; }
         const auto take = [&](const char* prefix, std::string& out) {
             const std::string p(prefix);
             if (arg.rfind(p, 0) != 0) return false;
@@ -82,10 +85,12 @@ bool ParseConfig(int argc, char** argv, Config& config, bool& help)
         if (take("--rpc-host=", value)) { if (value.empty() || value.size() > 255) return false; config.rpc_host = value; continue; }
         if (take("--rpc-port=", value)) { std::uint64_t port = 0; if (!ParseUnsigned(value, port) || port == 0 || port > 65535) return false; config.rpc_port = static_cast<std::uint16_t>(port); continue; }
         if (take("--threads=", value)) { std::uint64_t count = 0; if (!ParseUnsigned(value, count) || count == 0 || count > MAX_MINER_THREADS) return false; config.threads = static_cast<std::size_t>(count); continue; }
+        if (take("--benchmark=", value)) { std::uint64_t seconds = 0; if (!ParseUnsigned(value, seconds) || seconds == 0 || seconds > 3600) return false; config.benchmark_seconds = seconds; continue; }
         if (take("--payout-commitment=", value)) { if (!DecodeHexValue(value, LEGACY_OWNER_COMMITMENT_SIZE, config.payout_commitment) || config.payout_commitment.size() != LEGACY_OWNER_COMMITMENT_SIZE) return false; continue; }
         return false;
     }
-    return config.payout_commitment.size() == LEGACY_OWNER_COMMITMENT_SIZE;
+    return config.benchmark_seconds != 0 ||
+        config.payout_commitment.size() == LEGACY_OWNER_COMMITMENT_SIZE;
 }
 
 bool ParseTemplateResponse(const std::string& response, Template& block_template)

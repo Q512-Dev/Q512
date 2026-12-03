@@ -14,7 +14,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cctype>
 #include <cstdlib>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <mutex>
@@ -29,7 +31,13 @@ struct Config
     std::string data_dir = "data";
     std::uint16_t p2p_port = 51212;
     std::uint16_t rpc_port = 51213;
-    q512::NetworkEndpoint connect_endpoint{};
+    std::vector<q512::NetworkEndpoint> connect_endpoints{};
+    bool connect_required{false};   // --connect keeps its original fail-closed behaviour
+    bool data_dir_set{false};
+    bool p2p_port_set{false};
+    bool rpc_port_set{false};
+    std::string conf_path{};
+    bool conf_explicit{false};
 #if Q512_ENABLE_PROVISIONAL_MAINNET
     bool allow_provisional_mainnet{false};
 #endif
@@ -73,6 +81,8 @@ bool ParseArguments(
                 << "  --p2p-port=PORT\n"
                 << "  --rpc-port=PORT\n"
                 << "  --connect=HOST:PORT or [IPv6]:PORT\n"
+                << "  --addnode=HOST:PORT or [IPv6]:PORT   (repeatable; keeps retrying)\n"
+                << "  --conf=PATH   (default: q512.conf inside the data directory)\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                 << "  --development-allow-provisional-mainnet\n"
 #endif
@@ -108,6 +118,7 @@ bool ParseArguments(
             config.data_dir =
                 argument.substr(
                     std::string(DATA_PREFIX).size());
+            config.data_dir_set = true;
 
             if (config.data_dir.empty()) {
 
@@ -134,6 +145,7 @@ bool ParseArguments(
 
                 return false;
             }
+            config.p2p_port_set = true;
 
             continue;
         }
@@ -152,6 +164,7 @@ bool ParseArguments(
 
                 return false;
             }
+            config.rpc_port_set = true;
 
             continue;
         }
@@ -160,17 +173,41 @@ bool ParseArguments(
                 CONNECT_PREFIX,
                 0) == 0) {
 
+            q512::NetworkEndpoint endpoint{};
             if (!q512::ParseEndpoint(
                     argument.substr(
                         std::string(CONNECT_PREFIX).size()),
-                    config.connect_endpoint)) {
+                    endpoint)) {
 
                 std::cerr
                     << "ERROR: invalid --connect value; expected HOST:PORT or [IPv6]:PORT\n";
 
                 return false;
             }
+            config.connect_endpoints.push_back(endpoint);
+            config.connect_required = true;
 
+            continue;
+        }
+
+        if (argument.rfind("--addnode=", 0) == 0) {
+            q512::NetworkEndpoint endpoint{};
+            if (!q512::ParseEndpoint(argument.substr(10), endpoint)) {
+                std::cerr
+                    << "ERROR: invalid --addnode value; expected HOST:PORT or [IPv6]:PORT\n";
+                return false;
+            }
+            config.connect_endpoints.push_back(endpoint);
+            continue;
+        }
+
+        if (argument.rfind("--conf=", 0) == 0) {
+            config.conf_path = argument.substr(7);
+            config.conf_explicit = true;
+            if (config.conf_path.empty()) {
+                std::cerr << "ERROR: empty --conf path\n";
+                return false;
+            }
             continue;
         }
 
@@ -182,6 +219,92 @@ bool ParseArguments(
         return false;
     }
 
+    return true;
+}
+
+std::string TrimText(const std::string& text)
+{
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+
+// Reads key=value lines (# starts a comment). Command-line values win over
+// the file for datadir/port/rpcport; addnode/connect lines add to the list.
+bool LoadConfFile(Config& config)
+{
+    std::string path = config.conf_path;
+    if (path.empty()) {
+        path = config.data_dir;
+        if (!path.empty() && path.back() != '/' && path.back() != '\\') path += '/';
+        path += "q512.conf";
+    }
+    std::ifstream file(path);
+    if (!file) {
+        if (config.conf_explicit) {
+            std::cerr << "ERROR: cannot read config file " << path << '\n';
+            return false;
+        }
+        return true;
+    }
+    std::string line;
+    unsigned number = 0;
+    while (std::getline(file, line)) {
+        ++number;
+        const auto hash = line.find('#');
+        if (hash != std::string::npos) line.erase(hash);
+        line = TrimText(line);
+        if (line.empty()) continue;
+        const auto equals = line.find('=');
+        if (equals == std::string::npos) {
+            std::cerr << "ERROR: " << path << ':' << number << ": expected key=value\n";
+            return false;
+        }
+        std::string key = TrimText(line.substr(0, equals));
+        const std::string value = TrimText(line.substr(equals + 1));
+        for (auto& c : key) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (key == "addnode" || key == "connect") {
+            q512::NetworkEndpoint endpoint{};
+            if (!q512::ParseEndpoint(value, endpoint)) {
+                std::cerr << "ERROR: " << path << ':' << number << ": invalid " << key << " value\n";
+                return false;
+            }
+            config.connect_endpoints.push_back(endpoint);
+        }
+        else if (key == "port" || key == "p2pport") {
+            if (!config.p2p_port_set && !q512::ParseNetworkPort(value, config.p2p_port)) {
+                std::cerr << "ERROR: " << path << ':' << number << ": invalid port\n";
+                return false;
+            }
+        }
+        else if (key == "rpcport") {
+            if (!config.rpc_port_set && !q512::ParseNetworkPort(value, config.rpc_port)) {
+                std::cerr << "ERROR: " << path << ':' << number << ": invalid rpcport\n";
+                return false;
+            }
+        }
+        else if (key == "datadir") {
+            // Only honoured when the file was chosen with --conf (the default
+            // file lives inside the data directory, so it cannot move it).
+            if (config.conf_explicit && !config.data_dir_set && !value.empty())
+                config.data_dir = value;
+        }
+        else {
+            std::cerr << "ERROR: " << path << ':' << number << ": unknown setting '" << key << "'\n";
+            return false;
+        }
+    }
+    // Remove duplicate peers, keeping order.
+    std::vector<q512::NetworkEndpoint> unique;
+    std::vector<std::string> seen;
+    for (const auto& endpoint : config.connect_endpoints) {
+        const std::string text = q512::RenderEndpoint(endpoint);
+        if (std::find(seen.begin(), seen.end(), text) != seen.end()) continue;
+        seen.push_back(text);
+        unique.push_back(endpoint);
+    }
+    config.connect_endpoints = std::move(unique);
     return true;
 }
 
@@ -198,6 +321,10 @@ int main(
             argv,
             config)) {
 
+        return 1;
+    }
+
+    if (!LoadConfFile(config)) {
         return 1;
     }
 
@@ -234,12 +361,11 @@ int main(
         << config.rpc_port
         << '\n';
 
-    if (!config.connect_endpoint.host.empty()) {
+    for (const auto& endpoint : config.connect_endpoints) {
 
         std::cout
             << "connect="
-            << q512::RenderEndpoint(
-                config.connect_endpoint)
+            << q512::RenderEndpoint(endpoint)
             << '\n';
     }
 
@@ -501,38 +627,53 @@ int main(
         << config.rpc_port
         << '\n';
 
-    if (!config.connect_endpoint.host.empty()) {
+    std::vector<q512::NetworkEndpoint> pending = config.connect_endpoints;
 
-        bool connected = false;
+    if (!pending.empty()) {
 
-        for (int attempt = 1;
-             attempt <= 10;
-             ++attempt) {
+        std::size_t connected_count = 0;
 
-            if (p2p.Connect(
-                    config.connect_endpoint)) {
+        for (auto it = pending.begin(); it != pending.end();) {
 
-                connected = true;
+            bool connected = false;
 
-                std::cout
-                    << "connected to "
-                    << q512::RenderEndpoint(
-                        config.connect_endpoint)
-                    << '\n';
+            for (int attempt = 1;
+                 attempt <= 10;
+                 ++attempt) {
 
-                break;
+                if (p2p.Connect(*it)) {
+
+                    connected = true;
+
+                    std::cout
+                        << "connected to "
+                        << q512::RenderEndpoint(*it)
+                        << '\n';
+
+                    break;
+                }
+
+                std::cerr
+                    << "P2P connection attempt "
+                    << attempt
+                    << "/10 to "
+                    << q512::RenderEndpoint(*it)
+                    << " failed; retrying...\n";
+
+                std::this_thread::sleep_for(
+                    std::chrono::seconds(1));
             }
 
-            std::cerr
-                << "P2P connection attempt "
-                << attempt
-                << "/10 failed; retrying...\n";
-
-            std::this_thread::sleep_for(
-                std::chrono::seconds(1));
+            if (connected) {
+                ++connected_count;
+                it = pending.erase(it);
+            }
+            else {
+                ++it;
+            }
         }
 
-        if (!connected) {
+        if (connected_count == 0 && config.connect_required) {
 
             std::cerr
                 << "ERROR: unable to connect to configured peer\n";
@@ -542,12 +683,31 @@ int main(
 
             return 1;
         }
+
+        if (!pending.empty()) {
+            std::cerr
+                << pending.size()
+                << " addnode peer(s) unreachable; will keep retrying in the background\n";
+        }
     }
 
     while (true) {
 
         std::this_thread::sleep_for(
-            std::chrono::seconds(60));
+            std::chrono::seconds(pending.empty() ? 60 : 30));
+
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (p2p.Connect(*it)) {
+                std::cout
+                    << "connected to "
+                    << q512::RenderEndpoint(*it)
+                    << '\n';
+                it = pending.erase(it);
+            }
+            else {
+                ++it;
+            }
+        }
     }
 
     return 0;

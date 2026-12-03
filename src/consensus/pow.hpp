@@ -66,6 +66,23 @@ bool HashMeetsProofTarget(
 
 class RandomXMiningWorker;
 
+/* Non-consensus mining options. Fast and light mode compute identical hashes. */
+struct RandomXMiningOptions
+{
+    bool force_light{false};      // never build the 2 GiB dataset
+    bool large_pages{true};       // try large/huge pages, fall back silently
+    std::size_t init_threads{0};  // dataset init threads; 0 = all CPUs
+};
+
+struct RandomXMiningInfo
+{
+    bool fast_mode{false};
+    bool large_pages{false};
+    bool large_pages_requested{false};
+    bool fell_back_to_light{false};  // fast wanted but not possible
+    std::uint64_t available_memory_bytes{0};  // 0 = unknown
+};
+
 /* Non-consensus helper for independent, worker-local RandomX VMs. */
 class RandomXMiningContext
 {
@@ -76,7 +93,9 @@ public:
     RandomXMiningContext& operator=(const RandomXMiningContext&) = delete;
 
     bool Initialize();
+    bool Initialize(const RandomXMiningOptions& options);
     bool CreateWorker(std::unique_ptr<RandomXMiningWorker>& worker);
+    RandomXMiningInfo Info() const;
 
 private:
     struct State;

@@ -6,8 +6,8 @@ What's in this folder
   q512d.exe          Full node (P2P on port 51212, local RPC on 127.0.0.1:51213)
   q512-miner.exe     Solo CPU miner (QuantumX proof of work, RandomX-based)
   q512-wallet.exe    Command-line wallet (create, address, balance, send, ...)
-  q512.conf          Node settings used by start-node.bat
-  start-node.bat     Starts the node with the settings in q512.conf
+  q512.conf          Node settings (data folder, ports, addnode peers)
+  start-node.bat     Starts the node using q512.conf
   start-miner.bat    Starts the miner (edit PAYOUT first)
 
 The programs are fully static 64-bit builds. They need no extra DLLs and no
@@ -66,10 +66,19 @@ mature. Run q512-wallet.exe with no arguments for all commands.
 
 3. Run the node
 ---------------
-Edit q512.conf in Notepad if needed: uncomment the addnode line and put in the
-seed node or another miner's IP. Then double-click start-node.bat, or run:
+Edit q512.conf in Notepad: uncomment the addnode line(s) and put in the seed
+node and/or other miners' addresses. You can list as many addnode= lines as you
+like; the node connects to all of them and keeps retrying any that are
+unreachable. Then double-click start-node.bat, or run:
 
-    q512d.exe --data-dir=data --p2p-port=51212 --rpc-port=51213 --connect=IP:51212
+    q512d.exe --conf=q512.conf
+    q512d.exe --data-dir=data --p2p-port=51212 --rpc-port=51213 --addnode=IP:51212 --addnode=IP2:51212
+
+q512d.exe reads the config file itself. Without --conf it uses q512.conf in
+the data folder. Command-line flags override datadir, port and rpcport from
+the file; --addnode and addnode= lines add up. (--connect=IP:PORT still
+works and makes startup fail if that peer cannot be reached.) A mistake in the
+file (unknown key, bad address) stops the node with the file name and line.
 
 Leave that window open. Close it (or press Ctrl+C) to stop the node; the
 database is crash-safe. Note: the data folder's data.mdb shows as 1 GB right
@@ -87,12 +96,36 @@ Check the node from another window (PowerShell):
 4. Mine
 -------
 Edit start-miner.bat: set PAYOUT to your ownership_commitment, optionally
-THREADS and PRIORITY, then double-click it (the node must be running). Or:
+THREADS, PRIORITY and EXTRA, then double-click it (the node must be running).
+Or:
 
     q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=51213 --threads=8 --payout-commitment=<64 hex>
 
-Each line shows height, threads, hashes and h/s; found blocks print
-submit={"result":{"status":"accepted",...}}.
+On start the miner prints its mode, for example:
+
+    mode=fast large_pages=off init=3.2s threads=8
+
+and then, every 5 seconds, a line with the current hashrate:
+
+    height=12 threads=8 hashes=9000 H/s=2950.4
+
+Found blocks print submit={"result":{"status":"accepted",...}}.
+
+Options
+  --threads=N         Mining threads (default: all logical CPUs).
+  --light             Force light mode (about 256 MB RAM, much slower).
+  --no-large-pages    Do not even try large pages.
+  --benchmark=SECONDS Hash locally and print H/s; no node or wallet needed.
+                      Handy for comparing thread counts:
+                      q512-miner.exe --benchmark=30 --threads=8
+
+Fast vs light mode
+  QuantumX (RandomX-based) has a fast mode that builds a 2 GB dataset in RAM
+  once at startup (a few seconds, using every CPU core) and then hashes about
+  10x faster than light mode. The miner picks fast mode by itself whenever at
+  least 2.5 GB of RAM is free, and otherwise falls back to light mode and
+  says so. Both modes produce identical hashes, so blocks are valid either
+  way. The 98 GB Dells will always run fast mode.
 
 Low priority (keep the PC usable, e.g. on a shared or work laptop)
   start-miner.bat uses PRIORITY=belownormal by default. Use PRIORITY=low for
@@ -103,28 +136,30 @@ Low priority (keep the PC usable, e.g. on a shared or work laptop)
   q512-miner.exe > Set priority also works while it runs.
 
 Threads on an 8-core / 16-thread machine
-  Start with --threads=8 (one per physical core) and compare h/s against 16.
-  QuantumX is RandomX-based, and RandomX usually gains little from
-  hyper-threads once the L3 cache is full.
+  Start with --threads=8 (one per physical core) and compare H/s against 16
+  with --benchmark. RandomX usually gains little from hyper-threads.
 
 
-5. Large pages / huge pages (RandomX memory)
---------------------------------------------
-This miner currently runs QuantumX in RandomX "light" mode: one shared 256 MB
-cache, no 2 GB dataset and no large pages. So it needs about 256 MB of RAM
-plus a little per thread, and the Windows "Lock pages in memory" right does
-nothing for it yet.
-
-If a later miner build adds fast mode with large pages, enable them once:
+5. Large pages (optional, usually +10-30% hashrate)
+---------------------------------------------------
+The miner tries large pages on its own for the 2 GB dataset and falls back to
+normal pages if Windows says no. The startup line shows large_pages=on or off.
+To allow them on Windows (once):
   1. Win+R > secpol.msc > Local Policies > User Rights Assignment >
      "Lock pages in memory" > Add your Windows user.
-  2. Sign out and back in (or reboot).
-  3. Run the miner "as administrator" the first time.
-(On Linux the equivalent is: sudo sysctl -w vm.nr_hugepages=1280.)
+     (Windows Home has no secpol.msc; use "Local Group Policy" alternatives or
+     just skip large pages.)
+  2. Sign out and back in (or reboot) so the right takes effect.
+  3. Start the miner again. If it still says large_pages=off, run it once as
+     administrator; memory can also be too fragmented to find 2 GB of
+     contiguous large pages until a reboot.
+On Linux the equivalent is: sudo sysctl -w vm.nr_hugepages=1280
+Use --no-large-pages to skip the attempt.
 
 
 6. Running two machines together
 --------------------------------
 On machine A (seed or first miner) start the node normally. On machine B set
-addnode=<A's LAN IP>:51212 in q512.conf, start the node, then the miner.
+addnode=<A's LAN IP>:51212 in q512.conf (add more addnode lines for more
+peers), start the node, then the miner.
 Blocks found on either machine relay to the other within seconds.

@@ -4,6 +4,19 @@
 #include "core/serialize.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <atomic>
 #include <cstddef>
 #include <limits>
@@ -500,9 +513,12 @@ struct RandomXMiningContext::State
 {
     randomx_flags flags{};
     randomx_cache* cache{nullptr};
+    randomx_dataset* dataset{nullptr};
+    RandomXMiningInfo info{};
 
     ~State()
     {
+        if (dataset != nullptr) randomx_release_dataset(dataset);
         if (cache != nullptr) randomx_release_cache(cache);
     }
 };
@@ -517,22 +533,145 @@ struct RandomXMiningWorker::State
     }
 };
 
+namespace {
+
+std::uint64_t AvailablePhysicalMemory()
+{
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status)
+        ? static_cast<std::uint64_t>(status.ullAvailPhys) : 0;
+#elif defined(__linux__)
+    std::ifstream meminfo("/proc/meminfo");
+    std::string label;
+    std::uint64_t kib = 0;
+    std::string unit;
+    while (meminfo >> label >> kib >> unit) {
+        if (label == "MemAvailable:") return kib * 1024;
+    }
+    return 0;
+#else
+    return 0;
+#endif
+}
+
+// RandomX dataset (2080 MiB) plus the 256 MiB cache used to build it.
+constexpr std::uint64_t FAST_MODE_MIN_AVAILABLE = 2560ULL * 1024 * 1024;
+
+} // namespace
+
 RandomXMiningContext::RandomXMiningContext() = default;
 RandomXMiningContext::~RandomXMiningContext() = default;
 
 bool RandomXMiningContext::Initialize()
 {
+    // Parameterless form keeps the historical light-mode behaviour (tests, pool).
+    RandomXMiningOptions options;
+    options.force_light = true;
+    options.large_pages = false;
+    return Initialize(options);
+}
+
+RandomXMiningInfo RandomXMiningContext::Info() const
+{
+    return state_ ? state_->info : RandomXMiningInfo{};
+}
+
+bool RandomXMiningContext::Initialize(const RandomXMiningOptions& options)
+{
     if (state_) return true;
     try {
         auto state = std::make_unique<State>();
-        state->flags = static_cast<randomx_flags>(
-            randomx_get_flags() & static_cast<randomx_flags>(
-                ~static_cast<int>(RANDOMX_FLAG_FULL_MEM)));
-        state->cache = randomx_alloc_cache(state->flags);
-        if (state->cache == nullptr) return false;
+        const randomx_flags hardware = randomx_get_flags();
+        const randomx_flags base = static_cast<randomx_flags>(
+            hardware & static_cast<randomx_flags>(
+                ~static_cast<int>(RANDOMX_FLAG_FULL_MEM |
+                                  RANDOMX_FLAG_LARGE_PAGES)));
         const std::string_view key =
             RandomXKeyForNetwork(ActivePowNetwork());
+
+        state->info.available_memory_bytes = AvailablePhysicalMemory();
+        state->info.large_pages_requested = options.large_pages;
+        const bool memory_ok =
+            state->info.available_memory_bytes == 0 ||
+            state->info.available_memory_bytes >= FAST_MODE_MIN_AVAILABLE;
+        const bool want_fast = !options.force_light;
+
+        // Cache: needed for light mode and to build the dataset.
+        const auto alloc_cache = [&](bool large) {
+            const randomx_flags f = large
+                ? static_cast<randomx_flags>(base | RANDOMX_FLAG_LARGE_PAGES)
+                : base;
+            randomx_cache* c = randomx_alloc_cache(f);
+            if (c != nullptr) state->flags = f;
+            return c;
+        };
+        // Cache alloc with large pages first only matters in light mode;
+        // in fast mode the dataset is where large pages pay off.
+        state->flags = base;
+        state->cache = alloc_cache(false);
+        if (state->cache == nullptr) return false;
         randomx_init_cache(state->cache, key.data(), key.size());
+
+        if (want_fast && memory_ok) {
+            randomx_flags fast = static_cast<randomx_flags>(
+                base | RANDOMX_FLAG_FULL_MEM);
+            randomx_dataset* dataset = nullptr;
+            bool used_large = false;
+            if (options.large_pages) {
+                dataset = randomx_alloc_dataset(static_cast<randomx_flags>(
+                    fast | RANDOMX_FLAG_LARGE_PAGES));
+                used_large = dataset != nullptr;
+            }
+            if (dataset == nullptr) dataset = randomx_alloc_dataset(fast);
+            if (dataset != nullptr) {
+                std::size_t threads = options.init_threads != 0
+                    ? options.init_threads
+                    : std::max<std::size_t>(1, std::thread::hardware_concurrency());
+                const unsigned long items = randomx_dataset_item_count();
+                threads = std::min<std::size_t>(threads, items);
+                std::vector<std::thread> pool;
+                try {
+                    for (std::size_t i = 0; i < threads; ++i) {
+                        const unsigned long start = items * i / threads;
+                        const unsigned long end = items * (i + 1) / threads;
+                        pool.emplace_back([&, start, end] {
+                            randomx_init_dataset(dataset, state->cache, start, end - start);
+                        });
+                    }
+                }
+                catch (...) {
+                    for (auto& t : pool) t.join();
+                    randomx_release_dataset(dataset);
+                    throw;
+                }
+                for (auto& t : pool) t.join();
+                state->dataset = dataset;
+                state->flags = used_large
+                    ? static_cast<randomx_flags>(fast | RANDOMX_FLAG_LARGE_PAGES)
+                    : fast;
+                state->info.fast_mode = true;
+                state->info.large_pages = used_large;
+                // The dataset replaces the cache for hashing.
+                randomx_release_cache(state->cache);
+                state->cache = nullptr;
+            }
+        }
+        if (!state->info.fast_mode) {
+            state->info.fell_back_to_light = want_fast;
+            if (options.large_pages) {
+                randomx_cache* large = alloc_cache(true);
+                if (large != nullptr) {
+                    randomx_init_cache(large, key.data(), key.size());
+                    randomx_release_cache(state->cache);
+                    state->cache = large;
+                    state->info.large_pages = true;
+                } else {
+                    state->flags = base;
+                }
+            }
+        }
         state_ = std::move(state);
         return true;
     }
@@ -545,7 +684,8 @@ bool RandomXMiningContext::CreateWorker(
     if (!state_ && !Initialize()) return false;
     try {
         auto state = std::make_unique<RandomXMiningWorker::State>();
-        state->vm = randomx_create_vm(state_->flags, state_->cache, nullptr);
+        state->vm = randomx_create_vm(
+            state_->flags, state_->cache, state_->dataset);
 
         if (state->vm == nullptr &&
             (state_->flags & RANDOMX_FLAG_JIT) != 0) {
@@ -558,7 +698,14 @@ bool RandomXMiningContext::CreateWorker(
             state->vm = randomx_create_vm(
                 portable_flags,
                 state_->cache,
-                nullptr);
+                state_->dataset);
+        }
+
+        if (state->vm == nullptr && (state_->flags & RANDOMX_FLAG_LARGE_PAGES) != 0) {
+            state->vm = randomx_create_vm(
+                static_cast<randomx_flags>(state_->flags &
+                    static_cast<randomx_flags>(~static_cast<int>(RANDOMX_FLAG_LARGE_PAGES))),
+                state_->cache, state_->dataset);
         }
 
         if (state->vm == nullptr) return false;

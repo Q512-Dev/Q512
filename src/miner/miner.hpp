@@ -16,6 +16,9 @@ struct Config {
     std::uint16_t rpc_port{51213};
     std::size_t threads{1};
     Bytes payout_commitment{};
+    bool light{false};            // --light: force QuantumX light mode (256 MiB)
+    bool large_pages{true};       // --no-large-pages turns the attempt off
+    std::uint64_t benchmark_seconds{0};  // --benchmark=N: hash locally, no node
 };
 
 struct Template {
