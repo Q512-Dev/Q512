@@ -8,7 +8,7 @@ What's in this folder
   q512-wallet.exe    Command-line wallet (create, address, balance, send, ...)
   q512.conf          Node settings (data folder, ports, addnode peers)
   start-node.bat     Starts the node using q512.conf
-  start-miner.bat    Starts the miner (edit PAYOUT first)
+  start-miner.bat    Starts the miner (creates my.q5w and payout.txt on first run)
 
 The programs are fully static 64-bit builds. They need no extra DLLs and no
 WSL; only standard Windows system libraries are used.
@@ -40,21 +40,33 @@ These files are not code-signed yet, so:
     For peers outside your LAN, forward TCP 51212 on your router too.
 
 
-2. Create a wallet and get your payout commitment
--------------------------------------------------
-Open a Command Prompt in this folder (type cmd in the Explorer address bar):
+2. Create a wallet
+------------------
+The simplest way is to start the node, then double-click start-miner.bat. On
+the first run, if my.q5w is not there, the miner script creates it and asks
+for a password (typing is hidden). Write that password down; there is no
+recovery. It then prints your q51... address, saves the payout to payout.txt
+in this folder, and starts mining to that address. Later runs just read
+payout.txt, so you will not be asked for the password again to mine.
+
+You can still do it by hand from a Command Prompt in this folder (type cmd
+in the Explorer address bar):
 
     q512-wallet.exe create --wallet=my.q5w
     q512-wallet.exe address --wallet=my.q5w
 
-"create" asks for a password (typing is hidden). Write it down; there is no
-recovery. "address" prints two lines:
+"address" prints two lines:
 
     address=q51...                      <- your Q512 address
     ownership_commitment=<64 hex>       <- what the miner pays to
 
 Back up my.q5w somewhere safe (USB stick). Keep the wallet inside your own
-user folder so other Windows accounts cannot read it.
+user folder so other Windows accounts cannot read it. payout.txt is only a
+shortcut for the miner; it cannot replace a backup of my.q5w.
+
+To mine to a different wallet, set PAYOUT in start-miner.bat to that
+wallet's 64-hex ownership_commitment. A value there always wins over
+payout.txt.
 
 Check your balance while the node is running:
 
@@ -95,9 +107,13 @@ Check the node from another window (PowerShell):
 
 4. Mine
 -------
-Edit start-miner.bat: set PAYOUT to your ownership_commitment, optionally
-THREADS, PRIORITY and EXTRA, then double-click it (the node must be running).
-Or:
+Start the node first, then double-click start-miner.bat. You do not have to
+edit PAYOUT first. On the first run the script creates my.q5w if needed,
+prints your q51... address, writes payout.txt, and reminds you to back up
+the wallet. Optional settings in the script are THREADS, PRIORITY and EXTRA.
+To override the payout by hand, set PAYOUT to a 64-hex ownership_commitment.
+
+Or run the miner directly:
 
     q512-miner.exe --rpc-host=127.0.0.1 --rpc-port=51213 --threads=8 --payout-commitment=<64 hex>
 
