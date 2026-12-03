@@ -96,6 +96,23 @@ void Mine(Block& block)
     }
 }
 
+/* df3b970: equal work prefers the lexicographically lower block hash.
+ * Remine a same-height sibling until it loses that tie so the test can
+ * assert a side-chain accept rather than an unexpected reorg. */
+void MineLosingEqualWorkTie(Block& block, const BlockHash& incumbent_hash)
+{
+    for (std::uint64_t offset = 0; offset < 10000; ++offset) {
+        if (offset != 0) {
+            ++block.header.timestamp;
+        }
+        Mine(block);
+        if (!(BlockHashOf(block) < incumbent_hash)) {
+            return;
+        }
+    }
+    Q512_REQUIRE(false);
+}
+
 void SelectInvalidNonce(Block& block)
 {
     for (std::uint64_t nonce = 0; ; ++nonce) {
@@ -476,7 +493,7 @@ void TestSubmissionAndStaleTemplate()
         std::string::npos);
     Q512_REQUIRE(broadcasts == 1);
 
-    Mine(stale_template.block);
+    MineLosingEqualWorkTie(stale_template.block, active_hash);
     const BlockHash stale_hash = BlockHashOf(stale_template.block);
     const std::string stale = rpc.HandleRequest(
         SubmitRequest(stale_template.block));

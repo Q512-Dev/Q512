@@ -140,6 +140,12 @@ int main()
     const Block e =
         MineNext(d, 3);
 
+    /* One more block on the winning branch so it stays strictly heavier
+     * after a child is later attached to b. Equal work would otherwise
+     * follow the lower-hash tip (HasMoreChainWork). */
+    const Block f =
+        MineNext(e, 4);
+
     const BlockHash a_hash =
         BlockHashOf(a);
 
@@ -154,6 +160,9 @@ int main()
 
     const BlockHash e_hash =
         BlockHashOf(e);
+
+    const BlockHash f_hash =
+        BlockHashOf(f);
 
     {
         NodeDB db;
@@ -239,6 +248,15 @@ int main()
         Q512_REQUIRE(
             chain.Tip() == e_hash);
 
+        Q512_REQUIRE(
+            AcceptAndPersistBlock(
+                db,
+                chain,
+                f) == BlockProcessingResult::Accepted);
+
+        Q512_REQUIRE(
+            chain.Tip() == f_hash);
+
         /*
          * The losing branch advertises a locator. The winner finds
          * genesis as their shared ancestor and supplies its branch.
@@ -269,10 +287,11 @@ int main()
             std::vector<BlockHash>{
                 c_hash,
                 d_hash,
-                e_hash});
+                e_hash,
+                f_hash});
 
         for (const Block* block :
-             std::vector<const Block*>{&c, &d, &e}) {
+             std::vector<const Block*>{&c, &d, &e, &f}) {
             Q512_REQUIRE(
                 AcceptAndPersistBlock(
                     db,
@@ -282,7 +301,7 @@ int main()
         }
 
         Q512_REQUIRE(
-            losing_peer.Tip() == e_hash);
+            losing_peer.Tip() == f_hash);
 
         Q512_REQUIRE(
             AcceptAndPersistBlock(
@@ -299,6 +318,7 @@ int main()
         AssertPersisted(db, c_hash);
         AssertPersisted(db, d_hash);
         AssertPersisted(db, e_hash);
+        AssertPersisted(db, f_hash);
 
         /*
          * Persistent active tip must be the reorged tip.
@@ -310,7 +330,7 @@ int main()
                 stored_tip) == q512::DbReadResult::Found);
 
         Q512_REQUIRE(
-            stored_tip == e_hash);
+            stored_tip == f_hash);
 
         db.Close();
     }
@@ -324,9 +344,9 @@ int main()
      *
      * and:
      *
-     *   genesis -> c -> d -> e
+     *   genesis -> c -> d -> e -> f
      *
-     * The active tip must remain e, while the old branch remains
+     * The active tip must remain f, while the old branch remains
      * available as a valid side chain.
      */
     {
@@ -340,7 +360,7 @@ int main()
                 stored_tip) == q512::DbReadResult::Found);
 
         Q512_REQUIRE(
-            stored_tip == e_hash);
+            stored_tip == f_hash);
 
         ChainState recovered_chain(MainnetParams());
 
@@ -356,11 +376,11 @@ int main()
          */
         Q512_REQUIRE(
             recovered_chain.Tip() ==
-            e_hash);
+            f_hash);
 
         Q512_REQUIRE(
             recovered_chain.Height() ==
-            3);
+            4);
 
         /*
          * Both branches were restored into ChainState.
@@ -385,6 +405,10 @@ int main()
             recovered_chain.HasBlock(
                 e_hash));
 
+        Q512_REQUIRE(
+            recovered_chain.HasBlock(
+                f_hash));
+
         /*
          * The old branch must remain usable after restart.
          *
@@ -406,11 +430,12 @@ int main()
                 b_child_hash));
 
         /*
-         * The e branch still has greater cumulative work.
+         * The f branch still has greater cumulative work (four blocks
+         * versus three). Equal work would use the lower-hash tie-break.
          */
         Q512_REQUIRE(
             recovered_chain.Tip() ==
-            e_hash);
+            f_hash);
 
         db.Close();
     }

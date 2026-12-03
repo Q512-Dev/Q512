@@ -94,6 +94,27 @@ Block CandidateOnParent(
     return Candidate(snapshot, owner, timestamp, transactions);
 }
 
+/* df3b970: equal work prefers the lexicographically lower block hash.
+ * Remine a same-height side block until it cannot evict the incumbent. */
+Block SideBlockLosingEqualWorkTie(
+    const NextBlockSnapshot& snapshot,
+    const BlockHash& parent,
+    const Bytes& owner,
+    std::uint64_t timestamp,
+    const std::vector<Transaction>& transactions,
+    const BlockHash& incumbent_hash)
+{
+    for (std::uint64_t offset = 0; offset < 10000; ++offset) {
+        const Block block = CandidateOnParent(
+            snapshot, parent, owner, timestamp + offset, transactions);
+        if (!(BlockHashOf(block) < incumbent_hash)) {
+            return block;
+        }
+    }
+    Q512_REQUIRE(false);
+    return Block{};
+}
+
 struct Fixture
 {
     std::string path;
@@ -446,12 +467,15 @@ void TestReorgReconciliation(Fixture& fixture)
         old_first.header.timestamp + fixture.chain.Params().target_spacing;
     const Block old_second = Candidate(
         second_snapshot, fixture.owner, second_timestamp, {dependent});
-    const Block new_second = CandidateOnParent(
+    /* new_second is the same height as old_second, so the hash tie-break
+     * would sometimes reorg if it is left as the first mined candidate. */
+    const Block new_second = SideBlockLosingEqualWorkTie(
         second_snapshot,
         BlockHashOf(new_first),
         fixture.owner,
         second_timestamp,
-        {});
+        {},
+        BlockHashOf(old_second));
     Q512_REQUIRE(fixture.Accept(mempool, old_second) ==
         BlockProcessingResult::Accepted);
     Q512_REQUIRE(mempool.Count() == 0);
@@ -594,8 +618,15 @@ void TestBlockRemovalAndChainRace(Fixture& fixture)
         shared_parent, fixture.owner, timestamp, {included, block_conflict});
     Bytes alternate_owner = fixture.owner;
     alternate_owner.front() ^= 1;
-    Block side = Candidate(
-        shared_parent, alternate_owner, timestamp, {side_transaction});
+    /* Same parent and bits as active: remine until the lower-hash
+     * tie-break leaves the already-accepted active tip in place. */
+    Block side = SideBlockLosingEqualWorkTie(
+        shared_parent,
+        shared_parent.tip_hash,
+        alternate_owner,
+        timestamp,
+        {side_transaction},
+        BlockHashOf(active));
 
     const std::size_t before_failed_persistence = mempool.Count();
     const std::uint64_t height_before_failed_persistence = fixture.chain.Height();
