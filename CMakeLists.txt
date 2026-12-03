@@ -56,18 +56,47 @@ add_library(q512_core STATIC
     src/node/p2p.cpp
     src/node/rpc.cpp
     src/wallet/wallet.cpp
-    src/wallet/agent_safe_service.cpp
-    src/wallet/agent_safe_adapter.cpp
-    src/wallet/agent_safe_state.cpp
-    src/wallet/agent_token_store.cpp
-    src/wallet/agent_safe_ipc.cpp
-    src/wallet/agent_safe_ipc_client.cpp
 )
+
+# Agent-Safe (the AI port) uses AF_UNIX IPC with Unix owner/permission
+# checks. It is not yet ported to Windows, so Windows builds leave it out.
+if(WIN32)
+    set(Q512_AGENT_SAFE_DEFAULT OFF)
+else()
+    set(Q512_AGENT_SAFE_DEFAULT ON)
+endif()
+option(Q512_ENABLE_AGENT_SAFE
+    "Build the Agent-Safe wallet IPC (AI port); Unix only for now"
+    ${Q512_AGENT_SAFE_DEFAULT})
+if(Q512_ENABLE_AGENT_SAFE AND WIN32)
+    message(FATAL_ERROR "Q512_ENABLE_AGENT_SAFE is not supported on Windows yet")
+endif()
+if(Q512_ENABLE_AGENT_SAFE)
+    target_sources(q512_core PRIVATE
+        src/wallet/agent_safe_service.cpp
+        src/wallet/agent_safe_adapter.cpp
+        src/wallet/agent_safe_state.cpp
+        src/wallet/agent_token_store.cpp
+        src/wallet/agent_safe_ipc.cpp
+        src/wallet/agent_safe_ipc_client.cpp)
+endif()
 
 target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/RandomX/src)
 
 target_link_libraries(q512_core PUBLIC OpenSSL::Crypto Boost::headers ${OQS_LIBRARY} randomx lmdb)
+
+if(WIN32)
+    # Windows 10+ APIs (WSAPoll, inet_pton) and Winsock.
+    find_path(LMDB_INCLUDE_DIR NAMES lmdb.h REQUIRED)
+    find_library(LMDB_LIBRARY NAMES lmdb REQUIRED)
+    get_filename_component(LMDB_LIBRARY_DIR "${LMDB_LIBRARY}" DIRECTORY)
+    target_link_directories(q512_core PUBLIC ${LMDB_LIBRARY_DIR})
+    find_path(OQS_INCLUDE_DIR NAMES oqs/oqs.h REQUIRED)
+    target_include_directories(q512_core PUBLIC ${LMDB_INCLUDE_DIR} ${OQS_INCLUDE_DIR})
+    target_compile_definitions(q512_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+    target_link_libraries(q512_core PUBLIC ws2_32 advapi32 crypt32 bcrypt)
+endif()
 
 if(Q512_ENABLE_PROVISIONAL_MAINNET)
     target_compile_definitions(q512_core PUBLIC
@@ -286,12 +315,14 @@ add_executable(q512-wallet
     src/miner/rpc_client.cpp)
 target_link_libraries(q512-wallet PRIVATE q512_core)
 
-add_executable(q512-wallet-agent
-    src/wallet_agent/main.cpp
-    src/wallet/agent_safe_submission.cpp
-    src/wallet_cli/wallet_cli.cpp
-    src/miner/rpc_client.cpp)
-target_link_libraries(q512-wallet-agent PRIVATE q512_core)
+if(Q512_ENABLE_AGENT_SAFE)
+    add_executable(q512-wallet-agent
+        src/wallet_agent/main.cpp
+        src/wallet/agent_safe_submission.cpp
+        src/wallet_cli/wallet_cli.cpp
+        src/miner/rpc_client.cpp)
+    target_link_libraries(q512-wallet-agent PRIVATE q512_core)
+endif()
 
 if(Q512_BUILD_TESTS)
     add_executable(q512_miner_tests

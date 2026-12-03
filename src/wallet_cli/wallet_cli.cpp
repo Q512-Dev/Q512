@@ -13,8 +13,14 @@
 #include <charconv>
 #include <fcntl.h>
 #include <limits>
+#ifdef _WIN32
+#include <conio.h>
+#include <cstdio>
+#include <io.h>
+#else
 #include <termios.h>
 #include <unistd.h>
+#endif
 
 namespace q512::wallet_cli {
 namespace {
@@ -73,10 +79,12 @@ bool JsonBool(const std::string& json, const std::string& key, bool& value, std:
     return false;
 }
 
+#ifndef _WIN32
 bool SetTerminalAttributes(int fd,const termios&attributes)
 {
     for(;;){if(tcsetattr(fd,TCSAFLUSH,&attributes)==0)return true;if(errno!=EINTR)return false;}
 }
+#endif
 } // namespace
 
 std::string UsageText()
@@ -117,6 +125,22 @@ bool ReadPasswordFromFd(int fd,std::string&password)
     return true;
 }
 
+#ifdef _WIN32
+// Windows console: _getch() reads one key without echoing it. Enter ends the
+// password; Ctrl+C, NUL and extended (arrow/function) keys abort, matching
+// the POSIX reader's fail-closed handling of unexpected input.
+bool ReadPasswordInteractively(std::string&password)
+{
+    CleansePassword(password);
+    if(!_isatty(_fileno(stdin)))return false;
+    _cputs("Wallet password: ");
+    bool ok=true;
+    for(;;){const int value=_getch();if(value=='\r'||value=='\n')break;if(value==0||value==0xE0||value==3||value==EOF||password.size()==MAX_PASSWORD_LENGTH){ok=false;break;}password.push_back(static_cast<char>(value));}
+    _cputs("\r\n");
+    if(!ok||password.empty()){CleansePassword(password);return false;}
+    return true;
+}
+#else
 bool ReadPasswordInteractively(std::string&password)
 {
     CleansePassword(password);
@@ -134,6 +158,7 @@ bool ReadPasswordInteractively(std::string&password)
     if(!ok||!restored||password.empty()){CleansePassword(password);return false;}
     return true;
 }
+#endif
 
 bool ParseArguments(int argc, char** argv, Config& config)
 {

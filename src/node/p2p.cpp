@@ -5,11 +5,7 @@
 #include "crypto/hash.hpp"
 #include "node/mempool.hpp"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "compat/net.hpp"
 
 #include <algorithm>
 #include <array>
@@ -53,7 +49,7 @@ void ShutdownSocket(
         return;
     }
 
-    while (shutdown(fd, SHUT_RDWR) < 0 &&
+    while (net::Shutdown(fd, SHUT_RDWR) < 0 &&
            errno == EINTR) {
     }
 }
@@ -66,7 +62,7 @@ void CloseSocket(
     }
 
     ShutdownSocket(fd);
-    close(fd);
+    net::Close(fd);
     fd = -1;
 }
 
@@ -76,7 +72,7 @@ int CreateStreamSocket(
     int fd = -1;
 
     do {
-        fd = socket(
+        fd = net::Socket(
             family,
             SOCK_STREAM,
             IPPROTO_TCP);
@@ -92,7 +88,7 @@ bool SetSocketOption(
     const void* value,
     socklen_t length)
 {
-    while (setsockopt(
+    while (net::SetSockOpt(
                fd,
                level,
                option,
@@ -112,7 +108,7 @@ int GetFileStatusFlags(
     int flags = -1;
 
     do {
-        flags = fcntl(fd, F_GETFL, 0);
+        flags = net::GetStatusFlags(fd);
     } while (flags < 0 && errno == EINTR);
 
     return flags;
@@ -125,7 +121,7 @@ bool SetFileStatusFlags(
     int result = -1;
 
     do {
-        result = fcntl(fd, F_SETFL, flags);
+        result = net::SetStatusFlags(fd, flags);
     } while (result < 0 && errno == EINTR);
 
     return result == 0;
@@ -136,7 +132,7 @@ bool BindSocket(
     const sockaddr* address,
     socklen_t length)
 {
-    while (bind(fd, address, length) < 0) {
+    while (net::Bind(fd, address, length) < 0) {
         if (errno != EINTR) {
             return false;
         }
@@ -148,7 +144,7 @@ bool BindSocket(
 bool ListenSocket(
     int fd)
 {
-    while (listen(fd, LISTEN_BACKLOG) < 0) {
+    while (net::Listen(fd, LISTEN_BACKLOG) < 0) {
         if (errno != EINTR) {
             return false;
         }
@@ -168,11 +164,11 @@ bool ConnectSocket(
     if (original_flags < 0 ||
         !SetFileStatusFlags(
             fd,
-            original_flags | O_NONBLOCK)) {
+            original_flags | net::NONBLOCK_FLAG)) {
         return false;
     }
 
-    int result = connect(fd, address, length);
+    int result = net::Connect(fd, address, length);
 
     if (result < 0 &&
         errno != EINPROGRESS &&
@@ -210,7 +206,7 @@ bool ConnectSocket(
                         remaining.count(),
                         std::numeric_limits<int>::max()));
 
-            result = poll(
+            result = net::Poll(
                 &descriptor,
                 1,
                 timeout);
@@ -230,7 +226,7 @@ bool ConnectSocket(
             int option_result = -1;
 
             do {
-                option_result = getsockopt(
+                option_result = net::GetSockOpt(
                     fd,
                     SOL_SOCKET,
                     SO_ERROR,
@@ -454,6 +450,10 @@ bool P2PServer::Start(
         running_ = false;
         ShutdownSocket(ipv4_listen_fd_);
         ShutdownSocket(ipv6_listen_fd_);
+        if constexpr (!net::SHUTDOWN_WAKES_ACCEPT) {
+            CloseSocket(ipv4_listen_fd_);
+            CloseSocket(ipv6_listen_fd_);
+        }
 
         lock.unlock();
 
@@ -495,7 +495,7 @@ int P2PServer::CreateListener(
     if (!SetSocketOption(
             fd,
             SOL_SOCKET,
-            SO_REUSEADDR,
+            net::REUSE_ADDRESS_OPTION,
             &enabled,
             sizeof(enabled))) {
         CloseSocket(fd);
@@ -568,6 +568,10 @@ void P2PServer::Stop()
 
         ShutdownSocket(ipv4_listen_fd_);
         ShutdownSocket(ipv6_listen_fd_);
+        if constexpr (!net::SHUTDOWN_WAKES_ACCEPT) {
+            CloseSocket(ipv4_listen_fd_);
+            CloseSocket(ipv6_listen_fd_);
+        }
     }
 
     if (ipv4_accept_thread_.joinable()) {
@@ -589,7 +593,7 @@ void P2PServer::Stop()
             }
 
             if (peer->fd >= 0) {
-                shutdown(
+                net::Shutdown(
                     peer->fd,
                     SHUT_RDWR);
             }
@@ -615,7 +619,7 @@ void P2PServer::Stop()
 
         for (const auto& peer : peers_) {
             if (peer && peer->fd >= 0) {
-                close(peer->fd);
+                net::Close(peer->fd);
                 peer->fd = -1;
             }
         }
@@ -667,7 +671,7 @@ void P2PServer::AcceptLoop(
             sizeof(address);
 
         const int fd =
-            accept(
+            net::Accept(
                 listen_fd,
                 reinterpret_cast<sockaddr*>(&address),
                 &length);
@@ -925,7 +929,7 @@ void P2PServer::ClosePeer(
     const int fd = peer->fd.exchange(-1);
     if (fd >= 0) {
         ShutdownSocket(fd);
-        close(fd);
+        net::Close(fd);
     }
     std::lock_guard<std::mutex> lock(peers_mutex_);
     peers_.erase(
@@ -956,7 +960,7 @@ bool P2PServer::SendAll(
 {
 #ifdef __APPLE__
     const int no_sigpipe = 1;
-    if (setsockopt(
+    if (net::SetSockOpt(
             fd,
             SOL_SOCKET,
             SO_NOSIGPIPE,
@@ -975,7 +979,7 @@ bool P2PServer::SendAll(
     while (size > 0) {
 
         const ssize_t sent =
-            send(
+            net::Send(
                 fd,
                 bytes,
                 size,
@@ -1035,12 +1039,12 @@ bool P2PServer::ReceiveAll(
         descriptor.events = POLLIN;
         int ready = -1;
         do {
-            ready = poll(&descriptor,1,timeout);
+            ready = net::Poll(&descriptor,1,timeout);
         } while (ready < 0 && errno == EINTR);
         if (ready <= 0 || (descriptor.revents & (POLLERR|POLLHUP|POLLNVAL)) != 0) return false;
 
         const ssize_t received =
-            recv(
+            net::Recv(
                 fd,
                 bytes,
                 size,

@@ -24,11 +24,11 @@ int main(int argc, char** argv)
     if (!q512::miner::ParseConfig(argc, argv, config, help)) {
         std::cerr << "invalid arguments; use --help\n"; return 1;
     }
-    if (help) { std::cout << "q512-miner --rpc-host=127.0.0.1 --rpc-port=51213 --threads=N --payout-commitment=<64 hex>\n"; return 0; }
+    if (help) { std::cout << "Q512 solo miner (QuantumX proof of work, RandomX-based)\nq512-miner --rpc-host=127.0.0.1 --rpc-port=51213 --threads=N --payout-commitment=<64 hex>\n"; return 0; }
     std::signal(SIGINT, Stop); std::signal(SIGTERM, Stop);
     q512::miner::RpcClient rpc(config.rpc_host, config.rpc_port);
     q512::RandomXMiningContext randomx;
-    if (!randomx.Initialize()) { std::cerr << "RandomX initialization failed\n"; return 1; }
+    if (!randomx.Initialize()) { std::cerr << "QuantumX (RandomX-based) initialization failed\n"; return 1; }
     while (!stopping.load()) {
         std::string response; q512::miner::Template job;
         if (!rpc.Call(q512::miner::BuildTemplateRequest(config.payout_commitment), response) || !q512::miner::ParseTemplateResponse(response, job)) { std::cerr << "template unavailable\n"; std::this_thread::sleep_for(std::chrono::seconds(2)); continue; }

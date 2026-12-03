@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include <sys/socket.h>
+#include "compat/net.hpp"
 
 namespace q512 {
 

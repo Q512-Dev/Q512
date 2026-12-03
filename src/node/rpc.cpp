@@ -9,11 +9,7 @@
 #include "node/block_processor.hpp"
 #include "node/block_template.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "compat/net.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -643,7 +639,7 @@ bool SendAll(
 {
 #ifdef __APPLE__
     const int no_sigpipe = 1;
-    if (setsockopt(
+    if (net::SetSockOpt(
             fd,
             SOL_SOCKET,
             SO_NOSIGPIPE,
@@ -663,7 +659,7 @@ bool SendAll(
     while (size > 0) {
 
         const ssize_t sent =
-            send(
+            net::Send(
                 fd,
                 bytes,
                 size,
@@ -719,7 +715,7 @@ bool RPCServer::Start(
     }
 
     listen_fd_ =
-        socket(
+        net::Socket(
             AF_INET,
             SOCK_STREAM,
             0);
@@ -730,10 +726,10 @@ bool RPCServer::Start(
 
     int reuse = 1;
 
-    setsockopt(
+    net::SetSockOpt(
         listen_fd_,
         SOL_SOCKET,
-        SO_REUSEADDR,
+        net::REUSE_ADDRESS_OPTION,
         &reuse,
         sizeof(reuse));
 
@@ -748,24 +744,24 @@ bool RPCServer::Start(
     address.sin_port =
         htons(port);
 
-    if (bind(
+    if (net::Bind(
             listen_fd_,
             reinterpret_cast<sockaddr*>(
                 &address),
             sizeof(address)) < 0) {
 
-        close(listen_fd_);
+        net::Close(listen_fd_);
 
         listen_fd_ = -1;
 
         return false;
     }
 
-    if (listen(
+    if (net::Listen(
             listen_fd_,
             32) < 0) {
 
-        close(listen_fd_);
+        net::Close(listen_fd_);
 
         listen_fd_ = -1;
 
@@ -796,11 +792,11 @@ void RPCServer::Stop()
 
         if (listen_fd_ >= 0) {
 
-            shutdown(
+            net::Shutdown(
                 listen_fd_,
                 SHUT_RDWR);
 
-            close(listen_fd_);
+            net::Close(listen_fd_);
 
             listen_fd_ = -1;
         }
@@ -815,7 +811,7 @@ void RPCServer::Stop()
             clients_mutex_);
 
         for (const int fd : client_fds_) {
-            shutdown(
+            net::Shutdown(
                 fd,
                 SHUT_RDWR);
         }
@@ -866,7 +862,7 @@ void RPCServer::AcceptLoop()
         listener.fd = listener_fd;
         listener.events = POLLIN;
 
-        const int ready = poll(&listener, 1, 100);
+        const int ready = net::Poll(&listener, 1, 100);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -882,7 +878,7 @@ void RPCServer::AcceptLoop()
             sizeof(address);
 
         const int fd =
-            accept(
+            net::Accept(
                 listener_fd,
                 reinterpret_cast<sockaddr*>(
                     &address),
@@ -915,8 +911,8 @@ void RPCServer::AcceptLoop()
         }
 
         if (!accepted) {
-            shutdown(fd, SHUT_RDWR);
-            close(fd);
+            net::Shutdown(fd, SHUT_RDWR);
+            net::Close(fd);
             continue;
         }
 
@@ -993,7 +989,7 @@ bool RPCServer::ReceiveRequest(
         pollfd client{};
         client.fd = fd;
         client.events = POLLIN;
-        const int ready = poll(&client, 1, timeout);
+        const int ready = net::Poll(&client, 1, timeout);
         if (ready < 0) {
             if (errno == EINTR) {
                 continue;
@@ -1006,7 +1002,7 @@ bool RPCServer::ReceiveRequest(
         }
 
         const ssize_t received =
-            recv(
+            net::Recv(
                 fd,
                 buffer,
                 sizeof(buffer),
@@ -1102,11 +1098,11 @@ void RPCServer::ClientLoop(
         std::cerr << "RPC client closed after unknown worker failure\n";
     }
 
-    shutdown(
+    net::Shutdown(
         fd,
         SHUT_RDWR);
 
-    close(fd);
+    net::Close(fd);
 
     {
         std::lock_guard<std::mutex> lock(

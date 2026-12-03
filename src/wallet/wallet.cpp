@@ -17,7 +17,18 @@
 #include <limits>
 #include <set>
 #include <sys/stat.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <utility>
 
 namespace q512 {
@@ -197,6 +208,105 @@ bool SplitWalletPath(
         target_name != "..";
 }
 
+#ifdef _WIN32
+// Windows: same contract as the POSIX version below. Write a uniquely named
+// temp file beside the target, flush it to disk, confirm the target was not
+// swapped for something else meanwhile, then replace it in one
+// MoveFileEx call with write-through.
+bool WindowsRegularFileState(const std::string& path, bool& exists)
+{
+    const DWORD attributes = GetFileAttributesA(path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        exists = false;
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    exists = true;
+    return (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+                          FILE_ATTRIBUTE_DEVICE)) == 0;
+}
+
+bool AtomicWrite(const std::string& path, const Bytes& data)
+{
+    if (path.empty() || path.back() == '/' || path.back() == '\\') {
+        return false;
+    }
+    const auto separator = path.find_last_of("/\\");
+    const std::string target_name =
+        separator == std::string::npos ? path : path.substr(separator + 1);
+    if (target_name.empty() || target_name == "." || target_name == ".." ||
+        target_name.find(':') != std::string::npos) {
+        return false;
+    }
+
+    bool initially_exists = false;
+    if (!WindowsRegularFileState(path, initially_exists)) {
+        return false;
+    }
+
+    static constexpr char HEX[] = "0123456789abcdef";
+    int temp_fd = -1;
+    std::string temp_path;
+    for (unsigned attempt = 0; attempt < 16 && temp_fd < 0; ++attempt) {
+        std::array<Byte, 16> random{};
+        if (RAND_bytes(random.data(), random.size()) != 1) {
+            return false;
+        }
+        temp_path = path + ".tmp.";
+        for (const Byte value : random) {
+            temp_path.push_back(HEX[value >> 4]);
+            temp_path.push_back(HEX[value & 0x0f]);
+        }
+        temp_fd = _open(
+            temp_path.c_str(),
+            _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY | _O_NOINHERIT,
+            _S_IREAD | _S_IWRITE);
+        if (temp_fd < 0 && errno != EEXIST) {
+            return false;
+        }
+    }
+    if (temp_fd < 0) {
+        return false;
+    }
+
+    std::size_t written = 0;
+    while (written < data.size()) {
+        const std::size_t remaining = data.size() - written;
+        const unsigned chunk = remaining > 0x40000000u
+            ? 0x40000000u : static_cast<unsigned>(remaining);
+        const int result = _write(temp_fd, data.data() + written, chunk);
+        if (result <= 0) {
+            _close(temp_fd);
+            DeleteFileA(temp_path.c_str());
+            return false;
+        }
+        written += static_cast<std::size_t>(result);
+    }
+
+    const bool file_durable = _commit(temp_fd) == 0;
+    const bool file_closed = _close(temp_fd) == 0;
+    if (!file_durable || !file_closed) {
+        DeleteFileA(temp_path.c_str());
+        return false;
+    }
+
+    bool now_exists = false;
+    if (!WindowsRegularFileState(path, now_exists) ||
+        now_exists != initially_exists) {
+        DeleteFileA(temp_path.c_str());
+        return false;
+    }
+
+    if (!MoveFileExA(
+            temp_path.c_str(),
+            path.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(temp_path.c_str());
+        return false;
+    }
+    return true;
+}
+#else
 bool AtomicWrite(const std::string& path, const Bytes& data)
 {
     std::string parent;
@@ -328,6 +438,7 @@ bool AtomicWrite(const std::string& path, const Bytes& data)
     const bool closed = close(directory_fd) == 0;
     return durable && closed;
 }
+#endif
 
 bool DerivePasswordKey(
     const std::string& password,

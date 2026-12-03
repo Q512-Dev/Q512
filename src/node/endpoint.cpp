@@ -1,8 +1,6 @@
 #include "node/endpoint.hpp"
 
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
+#include "compat/net.hpp"
 
 #include <algorithm>
 #include <cctype>

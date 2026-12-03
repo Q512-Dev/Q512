@@ -8,10 +8,7 @@
 #include <cerrno>
 #include <map>
 
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "compat/fs.hpp"
 
 namespace q512 {
 
@@ -65,7 +62,7 @@ bool EnsureDirectories(const std::string& path)
 
             current.append(path, offset, length);
 
-            if (::mkdir(current.c_str(), 0777) != 0 &&
+            if (fs::MakeDirectory(current.c_str()) != 0 &&
                 errno != EEXIST) {
                 return false;
             }
@@ -157,19 +154,18 @@ bool NodeDB::Open(
         (path.back() == '/' ? "" : "/") +
         ".q512-owner.lock";
 
-    const int ownership_fd = ::open(
-        ownership_path.c_str(), O_CREAT | O_RDWR, 0644);
+    const int ownership_fd = fs::OpenLockFile(ownership_path.c_str());
     if (ownership_fd < 0 ||
-        flock(ownership_fd, LOCK_EX | LOCK_NB) != 0) {
-        if (ownership_fd >= 0) ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_EX | LOCK_NB) != 0) {
+        if (ownership_fd >= 0) fs::CloseFile(ownership_fd);
         return false;
     }
 
     MDB_env* env = nullptr;
 
     if (mdb_env_create(&env) != 0) {
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -177,8 +173,8 @@ bool NodeDB::Open(
             env,
             4) != 0) {
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -187,8 +183,8 @@ bool NodeDB::Open(
             static_cast<size_t>(
                 1024ULL * 1024ULL * 1024ULL)) != 0) {
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -201,8 +197,8 @@ bool NodeDB::Open(
 
     if (rc != 0) {
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -214,8 +210,8 @@ bool NodeDB::Open(
             0,
             &txn) != 0) {
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -241,15 +237,15 @@ bool NodeDB::Open(
 
         mdb_txn_abort(txn);
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
     if (mdb_txn_commit(txn) != 0) {
         mdb_env_close(env);
-        flock(ownership_fd, LOCK_UN);
-        ::close(ownership_fd);
+        fs::Flock(ownership_fd, LOCK_UN);
+        fs::CloseFile(ownership_fd);
         return false;
     }
 
@@ -296,8 +292,8 @@ void NodeDB::Close()
     undo_dbi_ = 0;
     schema_ = DatabaseSchema::Error;
     if (ownership_fd_ >= 0) {
-        flock(ownership_fd_, LOCK_UN);
-        ::close(ownership_fd_);
+        fs::Flock(ownership_fd_, LOCK_UN);
+        fs::CloseFile(ownership_fd_);
         ownership_fd_ = -1;
     }
 }
