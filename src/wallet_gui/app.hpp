@@ -161,6 +161,10 @@ private:
     char pw_buf_[256]{};
     std::function<void(const std::string&)> pw_then_;
     bool unload_warning_{false};
+    bool unload_single_{false};        // unload one transaction (from Receive) instead of all
+    std::uint64_t unload_height_{0};
+    TxId unload_txid_{};
+    bool recv_show_mined_{false};
     bool quit_confirm_{false};
     bool quit_approved_{false};
     bool browser_open_{false};

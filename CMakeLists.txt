@@ -697,6 +697,20 @@ if(Q512_BUILD_TESTS)
     endif()
     add_test(NAME q512_wallet_gui_logic_tests COMMAND q512_wallet_gui_logic_tests)
     set_tests_properties(q512_wallet_gui_logic_tests PROPERTIES LABELS "normal;crypto;checkpoint")
+
+    if(NOT WIN32)
+        add_executable(q512_wallet_gui_selfsend_tests
+            tests/integration/wallet_gui_selfsend_tests.cpp
+            src/miner/rpc_client.cpp
+            ${Q512_WALLET_GUI_LOGIC_SOURCES})
+        target_link_libraries(q512_wallet_gui_selfsend_tests PRIVATE q512_core)
+        add_dependencies(q512_wallet_gui_selfsend_tests q512d q512-miner)
+        add_test(NAME q512_wallet_gui_selfsend_tests
+            COMMAND q512_wallet_gui_selfsend_tests
+                $<TARGET_FILE:q512d> $<TARGET_FILE:q512-miner>)
+        set_tests_properties(q512_wallet_gui_selfsend_tests PROPERTIES
+            LABELS "integration;crypto;mining" TIMEOUT 1500)
+    endif()
 endif()
 
 add_executable(q512_p2p_transaction_relay_load_tests tests/unit/p2p_transaction_relay_load_tests.cpp)

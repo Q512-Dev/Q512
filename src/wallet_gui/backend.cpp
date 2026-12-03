@@ -399,8 +399,16 @@ void StatusPoller::ScanHistory(std::uint64_t tip_height, const std::string& tip_
             row.cargo = HasCargo(item.transaction);
             if (sender) {
                 row.direction = wallet_cli::ClassifyScannedTransactionDirection(true, external_value);
-                row.amount = external_value;
                 row.fee = item.transaction.fee;
+                if (row.direction == WalletTransactionDirection::Self) {
+                    // Paid to ourselves: the wallet writes the payment first and
+                    // the change (if any) last, so the first output is what was
+                    // "sent" and "received"; the rest is change.
+                    row.amount = item.transaction.outputs.empty() ? 0 : item.transaction.outputs.front().value;
+                }
+                else {
+                    row.amount = external_value;
+                }
             }
             else {
                 row.direction = WalletTransactionDirection::Incoming;
@@ -486,6 +494,29 @@ bool BroadcastPayment(Wallet& wallet, std::uint16_t rpc_port, const std::string&
 
 // ---- cargo unloading -------------------------------------------------------
 
+namespace {
+// Decrypts one scanned transaction's cargo into out_dir. Returns false only on a
+// file-system error; cargo that is not for this wallet is skipped.
+bool UnloadItem(Wallet& wallet, const wallet_cli::ScannedTransaction& item, const std::string& out_dir,
+                UnloadResult& result, std::string& error)
+{
+    ++result.transactions_scanned;
+    if (!HasCargo(item.transaction)) return true;
+    ++result.cargos_found;
+    Bytes plain;
+    if (!wallet.DecryptNote(CargoCiphertext(item.transaction.payload), plain)) return true; // not for us
+    ++result.cargos_opened;
+    std::vector<CargoFile> files;
+    UnpackCargo(plain, files);
+    const std::string folder = JoinPath(out_dir, std::to_string(item.height) + "-" + HexOf(item.txid).substr(0, 12));
+    if (!MakeDirs(folder)) { error = "Could not create " + folder; return false; }
+    for (const auto& file : files) {
+        if (WriteWholeFile(JoinPath(folder, SafeCargoFileName(file.name)), file.data)) ++result.files_written;
+    }
+    return true;
+}
+} // namespace
+
 bool UnloadCargo(Wallet& wallet, std::uint16_t rpc_port, const std::string& password,
                  const std::string& out_dir, UnloadResult& result, std::string& error)
 {
@@ -506,23 +537,37 @@ bool UnloadCargo(Wallet& wallet, std::uint16_t rpc_port, const std::string& pass
             return false;
         }
         for (const auto& item : scanned) {
-            ++result.transactions_scanned;
-            if (!HasCargo(item.transaction)) continue;
-            ++result.cargos_found;
-            Bytes plain;
-            if (!wallet.DecryptNote(CargoCiphertext(item.transaction.payload), plain)) continue; // not for us
-            ++result.cargos_opened;
-            std::vector<CargoFile> files;
-            UnpackCargo(plain, files);
-            const std::string folder = JoinPath(out_dir, std::to_string(item.height) + "-" + HexOf(item.txid).substr(0, 12));
-            if (!MakeDirs(folder)) { error = "Could not create " + folder; return false; }
-            for (const auto& file : files) {
-                if (WriteWholeFile(JoinPath(folder, SafeCargoFileName(file.name)), file.data)) ++result.files_written;
-            }
+            if (!UnloadItem(wallet, item, out_dir, result, error)) return false;
         }
         start = next;
     } while (start <= tip);
     return true;
+}
+
+bool UnloadCargoOf(Wallet& wallet, std::uint16_t rpc_port, const std::string& password,
+                   const std::string& out_dir, std::uint64_t height, const TxId& txid,
+                   UnloadResult& result, std::string& error)
+{
+    const Hash256 own = OwnerCommitment(wallet.PublicKey());
+    const Bytes commitment(own.begin(), own.end());
+    if (!wallet.Unlock(password)) { error = "Wrong wallet password."; return false; }
+    LockGuard guard{wallet};
+    miner::RpcClient rpc("127.0.0.1", rpc_port, 8000);
+    result.folder = out_dir;
+    std::string response;
+    std::vector<wallet_cli::ScannedTransaction> scanned;
+    std::uint64_t tip = 0, next = 0;
+    if (!rpc.Call(wallet_cli::BuildScanWalletTransactionsRequest(commitment, height, 1), response) ||
+        !wallet_cli::ParseScanWalletTransactionsResponse(response, tip, next, scanned)) {
+        error = "Could not read that block. Is the node running?";
+        return false;
+    }
+    for (const auto& item : scanned) {
+        if (item.txid != txid) continue;
+        return UnloadItem(wallet, item, out_dir, result, error);
+    }
+    error = "That transaction is no longer in the active chain.";
+    return false;
 }
 
 bool ParseMinerLine(const std::string& line, double& hs, std::uint64_t& hashes, bool& have_hs, bool& have_hashes)

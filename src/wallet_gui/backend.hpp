@@ -56,7 +56,7 @@ struct HistoryRow
     TxId txid{};
     std::uint64_t height{0};
     WalletTransactionDirection direction{WalletTransactionDirection::Incoming};
-    Amount amount{0};
+    Amount amount{0};          // Incoming: paid to us; Sent: paid out; Self: the amount paid to ourselves
     std::uint64_t fee{0};
     bool coinbase{false};
     bool cargo{false};
@@ -146,5 +146,9 @@ struct UnloadResult
 };
 bool UnloadCargo(Wallet& wallet, std::uint16_t rpc_port, const std::string& password,
                  const std::string& out_dir, UnloadResult& result, std::string& error);
+// Unloads only the cargo in one transaction (block height + txid from History).
+bool UnloadCargoOf(Wallet& wallet, std::uint16_t rpc_port, const std::string& password,
+                   const std::string& out_dir, std::uint64_t height, const TxId& txid,
+                   UnloadResult& result, std::string& error);
 
 } // namespace q512::gui

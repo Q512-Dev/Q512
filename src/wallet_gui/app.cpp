@@ -576,9 +576,10 @@ void App::DrawOverview()
     for (const auto& row : status_.history) {
         if (++shown > 6) break;
         const bool in = row.direction == WalletTransactionDirection::Incoming;
-        ImGui::TextColored(in ? theme::Green : theme::Text, "%s%s", in ? "+" : "-", FormatCoins(row.amount).c_str());
+        const bool self = row.direction == WalletTransactionDirection::Self;
+        ImGui::TextColored((in || self) ? theme::Green : theme::Text, "%s%s", (in || self) ? "+" : "-", FormatCoins(row.amount).c_str());
         ImGui::SameLine(150 * scale_);
-        ImGui::TextColored(theme::Muted, "%s%s", row.coinbase ? "Mined" : (in ? "Received" : "Sent"), row.cargo ? " + cargo" : "");
+        ImGui::TextColored(theme::Muted, "%s%s", row.coinbase ? "Mined" : (in ? "Received" : self ? "To self" : "Sent"), row.cargo ? " + cargo" : "");
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - 60 * scale_);
         ImGui::TextColored(theme::Faint, "#%llu", static_cast<unsigned long long>(row.height));
     }
@@ -762,14 +763,14 @@ void App::DrawReceive()
     ImGui::TextColored(theme::Faint, "To mine to this wallet, paste it into the payout box on the Mining page.");
     theme::EndCard();
     ImGui::Dummy(ImVec2(0, 4 * scale_));
-    theme::BeginCard("ckey", ImVec2(0, 0));
+    theme::BeginCard("ckey", ImVec2(0, 290 * scale_));
     theme::Caption(fonts_, "YOUR CARGO KEY (ML-KEM-1024 PUBLIC KEY)");
     ImGui::PushTextWrapPos(0);
     ImGui::TextColored(theme::Muted, "Senders need this key, not just your address, to encrypt cargo that only you can open. It is public, so sharing it is safe.");
     ImGui::PopTextWrapPos();
     ImGui::PushFont(fonts_.mono);
     ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Inset);
-    ImGui::BeginChild("##ck", ImVec2(-1, 120 * scale_), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::BeginChild("##ck", ImVec2(-1, 84 * scale_), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(cargo_key_.c_str());
     ImGui::PopTextWrapPos();
@@ -788,6 +789,63 @@ void App::DrawReceive()
     ImGui::TextColored(theme::Faint, "Ownership commitment (what a block or payment pays to):");
     ImGui::PushFont(fonts_.mono); ImGui::TextColored(theme::Muted, "%s", commitment_hex_.c_str()); ImGui::PopFont();
     theme::EndCard();
+
+    ImGui::Dummy(ImVec2(0, 4 * scale_));
+    theme::BeginCard("received", ImVec2(0, 0));
+    theme::Caption(fonts_, "RECEIVED");
+    ImGui::TextColored(theme::Muted, "Payments that arrived at this wallet, including payments you sent to yourself.");
+    ImGui::Checkbox("Include mined blocks", &recv_show_mined_);
+    ImGui::Spacing();
+    std::vector<const HistoryRow*> received;
+    for (const auto& row : status_.history) {
+        const bool incoming = row.direction == WalletTransactionDirection::Incoming;
+        const bool to_self = row.direction == WalletTransactionDirection::Self;
+        if (!(incoming || to_self)) continue;
+        if (row.coinbase && !recv_show_mined_) continue;
+        received.push_back(&row);
+    }
+    if (!status_.history_ready) {
+        ImGui::TextColored(theme::Muted, "%s", status_.online ? "Scanning the chain for your transactions..." : "Waiting for the node.");
+    }
+    else if (received.empty()) {
+        ImGui::TextColored(theme::Muted, "Nothing received yet.");
+    }
+    else if (ImGui::BeginTable("recvtable", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Block", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 100 * scale_);
+        ImGui::TableSetupColumn("Amount", ImGuiTableColumnFlags_WidthFixed, 150 * scale_);
+        ImGui::TableSetupColumn("Confirmations", ImGuiTableColumnFlags_WidthFixed, 150 * scale_);
+        ImGui::TableSetupColumn("Cargo", ImGuiTableColumnFlags_WidthFixed, 60 * scale_);
+        ImGui::TableSetupColumn("");
+        ImGui::TableHeadersRow();
+        for (const HistoryRow* row : received) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::Text("%llu", static_cast<unsigned long long>(row->height));
+            ImGui::TableNextColumn();
+            ImGui::TextColored(row->coinbase ? theme::Gold : theme::Green, "%s",
+                               row->coinbase ? "Mined" : row->direction == WalletTransactionDirection::Self ? "To self" : "Received");
+            ImGui::TableNextColumn();
+            ImGui::TextColored(theme::Green, "+%s", FormatCoins(row->amount).c_str());
+            ImGui::TableNextColumn();
+            const std::uint64_t conf = status_.height >= row->height ? status_.height - row->height + 1 : 0;
+            if (row->coinbase && conf < COINBASE_MATURITY) ImGui::TextColored(theme::Amber, "immature %llu/%llu", static_cast<unsigned long long>(conf), static_cast<unsigned long long>(COINBASE_MATURITY));
+            else ImGui::TextColored(theme::Muted, "%llu conf", static_cast<unsigned long long>(conf));
+            ImGui::TableNextColumn(); ImGui::TextColored(row->cargo ? theme::Gold : theme::Faint, "%s", row->cargo ? "yes" : "no");
+            ImGui::TableNextColumn();
+            if (row->cargo) {
+                ImGui::PushID(HexOf(row->txid).c_str());
+                if (ImGui::SmallButton("Unload this cargo")) {
+                    unload_single_ = true;
+                    unload_height_ = row->height;
+                    unload_txid_ = row->txid;
+                    unload_warning_ = true;
+                }
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndTable();
+    }
+    theme::EndCard();
 }
 
 void App::DrawHistory()
@@ -800,11 +858,12 @@ void App::DrawHistory()
     else if (status_.history.empty()) {
         ImGui::TextColored(theme::Muted, "No transactions yet. Mine a block or ask someone to pay your address.");
     }
-    else if (ImGui::BeginTable("histtable", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+    else if (ImGui::BeginTable("histtable", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Block", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 100 * scale_);
-        ImGui::TableSetupColumn("Amount", ImGuiTableColumnFlags_WidthFixed, 150 * scale_);
+        ImGui::TableSetupColumn("Amount", ImGuiTableColumnFlags_WidthFixed, 200 * scale_);
+        ImGui::TableSetupColumn("Fee", ImGuiTableColumnFlags_WidthFixed, 110 * scale_);
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed, 150 * scale_);
         ImGui::TableSetupColumn("Cargo", ImGuiTableColumnFlags_WidthFixed, 60 * scale_);
         ImGui::TableSetupColumn("Transaction (click to copy)");
@@ -817,7 +876,17 @@ void App::DrawHistory()
             ImGui::TextColored(row.coinbase ? theme::Gold : (in ? theme::Green : theme::Text), "%s",
                                row.coinbase ? "Mined" : in ? "Received" : row.direction == WalletTransactionDirection::Self ? "To self" : "Sent");
             ImGui::TableNextColumn();
-            ImGui::TextColored(in ? theme::Green : theme::Text, "%s%s", in ? "+" : "-", FormatCoins(row.amount).c_str());
+            if (row.direction == WalletTransactionDirection::Self) {
+                // Paid to ourselves: it is both received and sent; the fee is the only real cost.
+                ImGui::TextColored(theme::Green, "+%s", FormatCoins(row.amount).c_str());
+                ImGui::SameLine(0, 4 * scale_); ImGui::TextColored(theme::Faint, "/");
+                ImGui::SameLine(0, 4 * scale_); ImGui::TextColored(theme::Text, "-%s", FormatCoins(row.amount).c_str());
+            }
+            else {
+                ImGui::TextColored(in ? theme::Green : theme::Text, "%s%s", in ? "+" : "-", FormatCoins(row.amount).c_str());
+            }
+            ImGui::TableNextColumn();
+            if (row.fee != 0 && !in) ImGui::TextColored(theme::Muted, "%s", FormatCoins(static_cast<Amount>(row.fee)).c_str());
             ImGui::TableNextColumn();
             const std::uint64_t conf = status_.height >= row.height ? status_.height - row.height + 1 : 0;
             if (row.coinbase && conf < COINBASE_MATURITY) ImGui::TextColored(theme::Amber, "immature %llu/%llu", static_cast<unsigned long long>(conf), static_cast<unsigned long long>(COINBASE_MATURITY));
@@ -945,7 +1014,7 @@ void App::DrawCargo()
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
     ImGui::BeginDisabled(!status_.online || !tasks_.empty());
-    if (theme::DangerButton("Unload cargo", ImVec2(-1, 36 * scale_))) unload_warning_ = true;
+    if (theme::DangerButton("Unload cargo", ImVec2(-1, 36 * scale_))) { unload_single_ = false; unload_warning_ = true; }
     ImGui::EndDisabled();
     if (have_unload_) {
         ImGui::Spacing();
@@ -1334,7 +1403,8 @@ void App::DrawModals()
         ImGui::PushFont(fonts_.strong);
         ImGui::TextColored(theme::Amber, "Warning");
         ImGui::PopFont();
-        ImGui::TextWrapped("Unloading decrypts every cargo sent to this wallet and writes it to:");
+        if (unload_single_) ImGui::TextWrapped("This decrypts the cargo in the selected transaction and writes it to:");
+        else ImGui::TextWrapped("Unloading decrypts every cargo sent to this wallet and writes it to:");
         ImGui::PushFont(fonts_.mono); ImGui::TextColored(theme::Cream, "%s", folder.c_str()); ImGui::PopFont();
         ImGui::Spacing();
         ImGui::TextColored(theme::Muted, "\xE2\x80\xA2 The files are saved unencrypted. Anyone who can use this computer can read them.");
@@ -1344,7 +1414,10 @@ void App::DrawModals()
         ImGui::Spacing();
         if (theme::DangerButton("Unload cargo", ImVec2(220 * scale_, 0))) {
             ImGui::CloseCurrentPopup();
-            AskPassword("Unlock the wallet to decrypt your cargo.", [this, folder](const std::string& pw) {
+            const bool single = unload_single_;
+            const std::uint64_t height = unload_height_;
+            const TxId txid = unload_txid_;
+            AskPassword("Unlock the wallet to decrypt your cargo.", [this, folder, single, height, txid](const std::string& pw) {
                 std::string password = pw;
                 Wallet* wallet = wallet_.get();
                 auto mutex = wallet_mutex_;
@@ -1353,7 +1426,9 @@ void App::DrawModals()
                     std::lock_guard<std::mutex> lock(*mutex);
                     UnloadResult result; std::string error;
                     MakeDirs(folder);
-                    const bool ok = UnloadCargo(*wallet, port, password, folder, result, error);
+                    const bool ok = single
+                        ? UnloadCargoOf(*wallet, port, password, folder, height, txid, result, error)
+                        : UnloadCargo(*wallet, port, password, folder, result, error);
                     Cleanse(password);
                     return [this, ok, result, error] {
                         if (!ok) { Toast(error, true); return; }
