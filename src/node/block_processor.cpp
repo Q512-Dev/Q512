@@ -27,10 +27,17 @@ BlockProcessingResult AcceptAndPersistBlockInternal(
     }
 
     PreparedBlock prepared;
-    if (!chain.PrepareBlock(
-            block,
-            current_time,
-            prepared)) {
+    const auto prepared_result = chain.PrepareBlock(
+        block,
+        current_time,
+        prepared);
+    if (!prepared_result) {
+        if (prepared_result.reason == RejectReason::MissingParent) {
+            return BlockProcessingResult::UnknownParent;
+        }
+        if (prepared_result.reason == RejectReason::DuplicateBlock) {
+            return BlockProcessingResult::AlreadyKnown;
+        }
         return BlockProcessingResult::Rejected;
     }
 

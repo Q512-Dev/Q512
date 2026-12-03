@@ -392,6 +392,10 @@ add_executable(q512_p2p_sync_integration_tests tests/unit/p2p_sync_integration_t
 target_link_libraries(q512_p2p_sync_integration_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_sync_integration_tests COMMAND q512_p2p_sync_integration_tests)
 
+add_executable(q512_p2p_fork_reorg_integration_tests tests/unit/p2p_fork_reorg_integration_tests.cpp)
+target_link_libraries(q512_p2p_fork_reorg_integration_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_fork_reorg_integration_tests COMMAND q512_p2p_fork_reorg_integration_tests)
+
 add_executable(q512_p2p_ipv6_integration_tests tests/unit/p2p_ipv6_integration_tests.cpp)
 target_link_libraries(q512_p2p_ipv6_integration_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_ipv6_integration_tests COMMAND q512_p2p_ipv6_integration_tests)
@@ -548,6 +552,7 @@ if(Q512_BUILD_TESTS)
         q512_db_write_atomicity_tests
         q512_p2p_integration_tests
         q512_p2p_sync_integration_tests
+        q512_p2p_fork_reorg_integration_tests
         q512_p2p_ipv6_integration_tests
     )
 

@@ -42,6 +42,22 @@ bool RememberTxid(
     return true;
 }
 
+constexpr std::size_t MAX_ANNOUNCED_BLOCKS = 256;
+
+bool RememberBlockHash(
+    std::vector<BlockHash>& hashes,
+    const BlockHash& hash)
+{
+    if (std::find(hashes.begin(), hashes.end(), hash) != hashes.end()) {
+        return false;
+    }
+    if (hashes.size() == MAX_ANNOUNCED_BLOCKS) {
+        hashes.erase(hashes.begin());
+    }
+    hashes.push_back(hash);
+    return true;
+}
+
 void ShutdownSocket(
     int fd)
 {
@@ -375,6 +391,7 @@ struct P2PServer::Peer
     std::vector<TxId> announced_transactions{};
     std::vector<TxId> requested_transactions{};
     std::vector<TxId> sent_transaction_inventory{};
+    std::vector<BlockHash> announced_blocks{};
 };
 
 P2PServer::P2PServer(
@@ -1211,6 +1228,18 @@ bool P2PServer::SendBlock(
     const std::shared_ptr<Peer>& peer,
     const Block& block)
 {
+    if (!peer) {
+        return false;
+    }
+
+    const BlockHash hash = BlockHashOf(block);
+    if (std::find(
+            peer->announced_blocks.begin(),
+            peer->announced_blocks.end(),
+            hash) != peer->announced_blocks.end()) {
+        return true;
+    }
+
     const Bytes payload =
         SerializeBlock(block);
 
@@ -1219,10 +1248,15 @@ bool P2PServer::SendBlock(
         return false;
     }
 
-    return SendMessage(
-        peer,
-        "block",
-        payload);
+    if (!SendMessage(
+            peer,
+            "block",
+            payload)) {
+        return false;
+    }
+
+    RememberBlockHash(peer->announced_blocks, hash);
+    return true;
 }
 
 bool P2PServer::RequestInventory(
@@ -1618,12 +1652,11 @@ bool P2PServer::HandleMessage(
             }
         }
 
-        if (tip != local_tip) {
-            if (!RequestInventory(
-                    peer,
-                    BlockHash{})) {
-                return false;
-            }
+        if (tip != local_tip &&
+            !peer->inventory_requested &&
+            peer->expected_blocks.empty() &&
+            peer->pending_inventory.empty()) {
+            RequestInventory(peer, BlockHash{});
         }
 
         return true;
@@ -1865,9 +1898,25 @@ bool P2PServer::HandleMessage(
             if (result ==
                 BlockProcessingResult::Accepted) {
                 peer->pending_inventory_made_progress = true;
-                BroadcastBlockExcept(
-                    blocks[i],
-                    peer);
+                // Only relay a block that became the active tip. Relaying
+                // an unconnectable side-chain prefix disconnects peers that
+                // do not yet have the parent.
+                if (chain_.Tip() == BlockHashOf(blocks[i])) {
+                    BroadcastBlockExcept(
+                        blocks[i],
+                        peer);
+                }
+            }
+            else if (result ==
+                     BlockProcessingResult::UnknownParent) {
+                // Keep the connection and fall back to locator sync. Do not
+                // treat a missing ancestor as a protocol violation.
+                if (!peer->inventory_requested &&
+                    peer->pending_inventory.empty()) {
+                    peer->expected_blocks.clear();
+                    RequestInventory(peer, BlockHash{});
+                }
+                return true;
             }
             else if (result !=
                      BlockProcessingResult::AlreadyKnown) {
@@ -1920,9 +1969,21 @@ bool P2PServer::HandleMessage(
 
         if (result ==
             BlockProcessingResult::Accepted) {
-            BroadcastBlockExcept(
-                block,
-                peer);
+            if (chain_.Tip() == BlockHashOf(block)) {
+                BroadcastBlockExcept(
+                    block,
+                    peer);
+            }
+            return true;
+        }
+
+        if (result ==
+            BlockProcessingResult::UnknownParent) {
+            if (!peer->inventory_requested &&
+                peer->expected_blocks.empty() &&
+                peer->pending_inventory.empty()) {
+                RequestInventory(peer, BlockHash{});
+            }
             return true;
         }
 

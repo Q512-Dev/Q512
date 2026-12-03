@@ -10,6 +10,7 @@ enum class BlockProcessingResult
 {
     Accepted,
     AlreadyKnown,
+    UnknownParent,
     Rejected,
     PersistenceFailed
 };

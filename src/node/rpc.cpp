@@ -1548,6 +1548,12 @@ std::string RPCServer::SubmitBlock(
     }
 
     if (processing_result ==
+        BlockProcessingResult::UnknownParent) {
+        return JsonError(
+            "unknown-parent");
+    }
+
+    if (processing_result ==
         BlockProcessingResult::PersistenceFailed) {
         return JsonError(
             "persistence-failed");

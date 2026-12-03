@@ -571,14 +571,19 @@ int main(
             if (result ==
                 q512::BlockProcessingResult::Accepted) {
 
-                std::cout
-                    << "accepted P2P block height="
-                    << chain.Height()
-                    << " tip=";
+                // Only log when the active tip moves. Storing a side-chain
+                // block used to reprint the same height/tip on every accept
+                // and looked like a relay loop.
+                if (chain.Tip() == q512::BlockHashOf(block)) {
+                    std::cout
+                        << "accepted P2P block height="
+                        << chain.Height()
+                        << " tip=";
 
-                PrintHash(chain.Tip());
+                    PrintHash(chain.Tip());
 
-                std::cout << '\n';
+                    std::cout << '\n';
+                }
 
             }
 
