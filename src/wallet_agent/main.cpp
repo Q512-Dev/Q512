@@ -1,0 +1,557 @@
+#include "consensus/chain_params.hpp"
+#include "miner/rpc_client.hpp"
+#include "wallet/agent_safe_adapter.hpp"
+#include "wallet/agent_token_store.hpp"
+#include "wallet/agent_safe_ipc.hpp"
+#include "wallet/agent_safe_submission.hpp"
+#include "wallet/agent_safe_service.hpp"
+#include "wallet/wallet.hpp"
+#include "wallet_cli/wallet_cli.hpp"
+#include "crypto/hash.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fcntl.h>
+#include <iostream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+std::atomic<bool> g_stop{false};
+
+void HandleSignal(int)
+{
+    g_stop.store(true);
+}
+
+struct Config
+{
+    std::string wallet;
+    std::string socket;
+    std::string token_dir;
+    std::string audit;
+    std::string state;
+    std::string rpc_host{"127.0.0.1"};
+    std::uint16_t rpc_port{51213};
+    q512::Network network{q512::Network::Mainnet};
+};
+
+void Usage()
+{
+    std::cout
+        << "q512-wallet-agent \\\n"
+        << "  --wallet=PATH \\\n"
+        << "  --socket=PATH \\\n"
+        << "  --token-dir=PATH \\\n"
+        << "  --audit=PATH \\\n"
+        << "  [--state=PATH] \\\n"
+        << "  [--rpc-host=127.0.0.1] \\\n"
+        << "  [--rpc-port=51213] \\\n"
+        << "  [--network=mainnet|testnet|regtest]\n";
+}
+
+bool ParsePort(const std::string& value, std::uint16_t& port)
+{
+    try {
+        std::size_t used = 0;
+        const unsigned long parsed = std::stoul(value, &used);
+
+        if (used != value.size() ||
+            parsed == 0 ||
+            parsed > 65535) {
+            return false;
+        }
+
+        port = static_cast<std::uint16_t>(parsed);
+        return true;
+    }
+    catch (...) {
+        return false;
+    }
+}
+
+bool ParseNetwork(
+    const std::string& value,
+    q512::Network& network)
+{
+    if (value == "mainnet") {
+        network = q512::Network::Mainnet;
+        return true;
+    }
+
+    if (value == "testnet") {
+        network = q512::Network::Testnet;
+        return true;
+    }
+
+    if (value == "regtest") {
+        network = q512::Network::Regtest;
+        return true;
+    }
+
+    return false;
+}
+
+bool ParseArguments(int argc, char** argv, Config& config)
+{
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+
+        if (arg == "--help") {
+            Usage();
+            std::exit(0);
+        }
+
+        const auto split = arg.find('=');
+
+        if (split == std::string::npos) {
+            return false;
+        }
+
+        const std::string name = arg.substr(0, split);
+        const std::string value = arg.substr(split + 1);
+
+        if (value.empty()) {
+            return false;
+        }
+
+        if (name == "--wallet") {
+            config.wallet = value;
+        }
+        else if (name == "--socket") {
+            config.socket = value;
+        }
+        else if (name == "--token-dir") {
+            config.token_dir = value;
+        }
+        else if (name == "--audit") {
+            config.audit = value;
+        }
+        else if (name == "--state") {
+            config.state = value;
+        }
+        else if (name == "--rpc-host") {
+            config.rpc_host = value;
+        }
+        else if (name == "--rpc-port") {
+            if (!ParsePort(value, config.rpc_port)) {
+                return false;
+            }
+        }
+        else if (name == "--network") {
+            if (!ParseNetwork(value, config.network)) {
+                return false;
+            }
+        }
+        else {
+            return false;
+        }
+    }
+
+    return
+        !config.wallet.empty() &&
+        !config.socket.empty() &&
+        !config.token_dir.empty() &&
+        !config.audit.empty();
+}
+
+bool EnsurePrivateDirectory(const std::filesystem::path& path)
+{
+    if (path.empty()) {
+        return false;
+    }
+
+    struct stat status{};
+
+    if (lstat(path.c_str(), &status) != 0) {
+        if (errno != ENOENT) {
+            return false;
+        }
+
+        if (mkdir(path.c_str(), 0700) != 0) {
+            return false;
+        }
+
+        if (lstat(path.c_str(), &status) != 0) {
+            return false;
+        }
+    }
+
+    return
+        S_ISDIR(status.st_mode) &&
+        status.st_uid == geteuid() &&
+        (status.st_mode & 0077) == 0;
+}
+
+bool WriteAll(int fd, const std::string& value)
+{
+    std::size_t offset = 0;
+
+    while (offset < value.size()) {
+        const ssize_t written =
+            write(
+                fd,
+                value.data() + offset,
+                value.size() - offset);
+
+        if (written < 0 && errno == EINTR) {
+            continue;
+        }
+
+        if (written <= 0) {
+            return false;
+        }
+
+        offset += static_cast<std::size_t>(written);
+    }
+
+    return true;
+}
+
+bool WriteTokenFile(
+    const std::filesystem::path& path,
+    const std::string& token)
+{
+    if (token.size() != 64) {
+        return false;
+    }
+
+    const int fd =
+        open(
+            path.c_str(),
+            O_WRONLY |
+            O_CREAT |
+            O_EXCL |
+#ifdef O_NOFOLLOW
+            O_NOFOLLOW |
+#endif
+            0600,
+            0600);
+
+    if (fd < 0) {
+        return false;
+    }
+
+    bool ok =
+        WriteAll(fd, token + "\n") &&
+        fsync(fd) == 0;
+
+    struct stat status{};
+
+    if (ok) {
+        ok =
+            fstat(fd, &status) == 0 &&
+            S_ISREG(status.st_mode) &&
+            status.st_uid == geteuid() &&
+            (status.st_mode & 0077) == 0;
+    }
+
+    close(fd);
+
+    if (!ok) {
+        unlink(path.c_str());
+    }
+
+    return ok;
+}
+
+bool ReadTokenFile(const std::filesystem::path& path,std::string& token)
+{
+    struct stat status{};
+    if(lstat(path.c_str(),&status)!=0||!S_ISREG(status.st_mode)||status.st_uid!=geteuid()||(status.st_mode&0077)!=0)return false;
+    const int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW);
+    if(fd<0)return false;
+    char buffer[66]{}; const ssize_t n=read(fd,buffer,sizeof(buffer)); close(fd);
+    if(n!=65||buffer[64]!='\n')return false;
+    token.assign(buffer,64);
+    for(char c:token)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+    return true;
+}
+
+std::uint64_t CurrentTime()
+{
+    using namespace std::chrono;
+
+    return static_cast<std::uint64_t>(
+        duration_cast<seconds>(
+            system_clock::now().time_since_epoch()).count());
+}
+
+bool CreateBootstrapToken(
+    q512::AgentSafeWalletAdapter& adapter,
+    q512::AdapterCapabilities capabilities,
+    const std::filesystem::path& path)
+{
+    return q512::agent_token::Bootstrap(adapter,capabilities,path);
+}
+
+bool RotateToken(
+    q512::AgentSafeWalletAdapter& adapter,
+    q512::AdapterCapabilities capabilities,
+    const std::filesystem::path& path,
+    const std::filesystem::path& admin_path)
+{
+    return q512::agent_token::Rotate(adapter,capabilities,path,admin_path);
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    umask(0077);
+
+    Config config;
+
+    if (!ParseArguments(argc, argv, config)) {
+        Usage();
+        return 1;
+    }
+
+    const std::filesystem::path socket_path(config.socket);
+    const std::filesystem::path token_dir(config.token_dir);
+    const std::filesystem::path audit_path(config.audit);
+    if (config.state.empty()) {
+        config.state = config.audit + ".state";
+    }
+    const std::filesystem::path state_path(config.state);
+
+    std::filesystem::path socket_parent =
+        socket_path.parent_path();
+
+    if (socket_parent.empty()) {
+        socket_parent = ".";
+    }
+
+    std::filesystem::path audit_parent =
+        audit_path.parent_path();
+
+    if (audit_parent.empty()) {
+        audit_parent = ".";
+    }
+
+    std::filesystem::path state_parent =
+        state_path.parent_path();
+
+    if (state_parent.empty()) {
+        state_parent = ".";
+    }
+
+    if (!EnsurePrivateDirectory(socket_parent) ||
+        !EnsurePrivateDirectory(token_dir) ||
+        !EnsurePrivateDirectory(audit_parent) ||
+        !EnsurePrivateDirectory(state_parent)) {
+        std::cerr << "unsafe runtime directory\n";
+        return 1;
+    }
+
+    q512::Wallet wallet;
+
+    if (!wallet.Open(config.wallet)) {
+        std::cerr << "unable to open wallet\n";
+        return 1;
+    }
+
+    wallet.Lock();
+
+    q512::AgentSafeWalletService service(wallet);
+
+    q512::AgentSafeWalletAdapter adapter(
+        service,
+        config.audit,
+        []() {
+            return CurrentTime();
+        },
+        config.state,
+        config.network);
+
+    if (!adapter.IsStateReady()) {
+        std::cerr << "unable to load secure agent state\n";
+        return 1;
+    }
+
+    const auto read_path =
+        token_dir / "read.token";
+
+    const auto prepare_path =
+        token_dir / "prepare.token";
+
+    const auto authorize_path =
+        token_dir / "authorize.token";
+
+    const auto submit_path =
+        token_dir / "submit.token";
+
+    const auto admin_path =
+        token_dir / "admin.token";
+
+    if (!CreateBootstrapToken(
+            adapter,
+            q512::Capability(
+                q512::WalletCapability::Read),
+            read_path) ||
+        !CreateBootstrapToken(
+            adapter,
+            q512::Capability(
+                q512::WalletCapability::Prepare),
+            prepare_path) ||
+        !CreateBootstrapToken(
+            adapter,
+            q512::Capability(
+                q512::WalletCapability::Authorize),
+            authorize_path) ||
+        !CreateBootstrapToken(
+            adapter,
+            q512::Capability(
+                q512::WalletCapability::Submit),
+            submit_path) ||
+        !CreateBootstrapToken(
+            adapter,
+            q512::Capability(
+                q512::WalletCapability::Admin) |
+            q512::Capability(
+                q512::WalletCapability::Read),
+            admin_path)) {
+
+        std::cerr
+            << "unable to create secure bootstrap token files\n";
+
+        return 1;
+    }
+
+    q512::miner::RpcClient rpc(
+        config.rpc_host,
+        config.rpc_port);
+
+    const q512::Bytes commitment = [&]() {
+        const q512::Hash256 hash =
+            q512::OwnerCommitment(
+                wallet.PublicKey());
+
+        return q512::Bytes(
+            hash.begin(),
+            hash.end());
+    }();
+
+    auto outputs =
+        [&](std::vector<q512::WalletOutput>& result) {
+            std::string response;
+
+            if (!rpc.Call(
+                    q512::wallet_cli::
+                        BuildListUnspentRequest(
+                            commitment),
+                    response)) {
+                return false;
+            }
+
+            std::vector<
+                q512::wallet_cli::UnspentOutput>
+                listed;
+
+            q512::WalletBalance balance;
+
+            if (!q512::wallet_cli::
+                    ParseListUnspentResponse(
+                        response,
+                        commitment,
+                        listed,
+                        balance)) {
+                return false;
+            }
+
+            result.clear();
+            result.reserve(listed.size());
+
+            for (const auto& output : listed) {
+                result.push_back(
+                    output.wallet_output);
+            }
+
+            return true;
+        };
+
+    auto submitter =
+        [&](const q512::Transaction& transaction) {
+            return q512::SubmitTransactionToNode(
+                rpc,
+                transaction);
+        };
+
+    const q512::ChainParams& params =
+        q512::ParamsForNetwork(
+            config.network);
+
+    q512::AgentSafeIpcServer server(
+        adapter,
+        config.network,
+        params,
+        outputs,
+        submitter,
+        [&](const std::string& name) {
+            if(name=="read")return RotateToken(adapter,q512::Capability(q512::WalletCapability::Read),read_path,admin_path);
+            if(name=="prepare")return RotateToken(adapter,q512::Capability(q512::WalletCapability::Prepare),prepare_path,admin_path);
+            if(name=="authorize")return RotateToken(adapter,q512::Capability(q512::WalletCapability::Authorize),authorize_path,admin_path);
+            if(name=="submit")return RotateToken(adapter,q512::Capability(q512::WalletCapability::Submit),submit_path,admin_path);
+            if(name=="admin")return RotateToken(adapter,q512::Capability(q512::WalletCapability::Admin)|q512::Capability(q512::WalletCapability::Read),admin_path,admin_path);
+            return false;
+        });
+
+    std::string error;
+
+    if (!server.Start(config.socket, error)) {
+        std::cerr
+            << "unable to start wallet agent: "
+            << error
+            << '\n';
+
+        return 1;
+    }
+
+    struct sigaction action{};
+    action.sa_handler = HandleSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+
+    sigaction(SIGINT, &action, nullptr);
+    sigaction(SIGTERM, &action, nullptr);
+
+    std::cout
+        << "Q512 wallet agent ready\n"
+        << "socket=" << config.socket << '\n'
+        << "wallet_locked="
+        << (wallet.IsLocked() ? "true" : "false")
+        << '\n';
+
+    int result = 0;
+
+    while (!g_stop.load()) {
+        error.clear();
+
+        if (!server.ServeOne(error)) {
+            if (g_stop.load()) {
+                break;
+            }
+
+            std::cerr
+                << "wallet agent IPC failure: "
+                << error
+                << '\n';
+
+            result = 1;
+            break;
+        }
+    }
+
+    server.Stop();
+    wallet.Lock();
+
+    return result;
+}

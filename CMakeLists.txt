@@ -1,0 +1,591 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(Q512 VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+find_package(OpenSSL REQUIRED)
+find_package(Boost CONFIG REQUIRED)
+
+find_library(OQS_LIBRARY
+    NAMES oqs
+    PATHS /usr/local/lib /usr/lib
+    REQUIRED
+)
+
+add_subdirectory(
+    third_party/RandomX
+    EXCLUDE_FROM_ALL
+)
+
+option(Q512_BUILD_TESTS "Build Q512 tests" ON)
+option(Q512_BUILD_GUI "Build the Qt6 desktop wallet/node GUI" OFF)
+option(
+    Q512_ENABLE_PROVISIONAL_MAINNET
+    "Build an explicit development-only provisional-mainnet bypass"
+    OFF
+)
+
+add_library(q512_core STATIC
+    src/core/types.cpp
+    src/core/serialize.cpp
+    src/core/address.cpp
+    src/crypto/hash.cpp
+    src/crypto/pq.cpp
+    src/crypto/encryption.cpp
+    src/core/transaction_crypto.cpp
+    src/consensus/transaction_validation.cpp
+    src/consensus/utxo.cpp
+    src/consensus/pow.cpp
+    src/consensus/consensus.cpp
+    src/consensus/activation.cpp
+    src/consensus/chain_params.cpp
+    src/consensus/genesis.cpp
+    src/consensus/merge_mining.cpp
+    src/chain/block.cpp
+    src/chain/chain.cpp
+    src/node/db.cpp
+    src/node/block_processor.cpp
+    src/node/block_template.cpp
+    src/node/mempool.cpp
+    src/node/endpoint.cpp
+    src/node/sync.cpp
+    src/node/p2p.cpp
+    src/node/rpc.cpp
+    src/wallet/wallet.cpp
+    src/wallet/agent_safe_service.cpp
+    src/wallet/agent_safe_adapter.cpp
+    src/wallet/agent_safe_state.cpp
+    src/wallet/agent_token_store.cpp
+    src/wallet/agent_safe_ipc.cpp
+    src/wallet/agent_safe_ipc_client.cpp
+)
+
+target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/RandomX/src)
+
+target_link_libraries(q512_core PUBLIC OpenSSL::Crypto Boost::headers ${OQS_LIBRARY} randomx lmdb)
+
+if(Q512_ENABLE_PROVISIONAL_MAINNET)
+    target_compile_definitions(q512_core PUBLIC
+        Q512_ENABLE_PROVISIONAL_MAINNET=1)
+else()
+    target_compile_definitions(q512_core PUBLIC
+        Q512_ENABLE_PROVISIONAL_MAINNET=0)
+endif()
+
+if(Q512_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(q512_core_tests tests/unit/core_tests.cpp)
+    target_link_libraries(q512_core_tests PRIVATE q512_core)
+    add_test(NAME q512_core_tests COMMAND q512_core_tests)
+
+    add_executable(q512_serialization_tests tests/unit/serialization_tests.cpp)
+    target_link_libraries(q512_serialization_tests PRIVATE q512_core)
+    add_test(NAME q512_serialization_tests COMMAND q512_serialization_tests)
+
+    add_executable(q512_deserializer_robustness_tests
+        tests/unit/deserializer_robustness_tests.cpp)
+    target_link_libraries(q512_deserializer_robustness_tests PRIVATE q512_core)
+    add_test(NAME q512_deserializer_robustness_tests
+        COMMAND q512_deserializer_robustness_tests)
+
+    add_executable(q512_encryption_tests tests/unit/encryption_tests.cpp)
+    target_link_libraries(q512_encryption_tests PRIVATE q512_core)
+    add_test(NAME q512_encryption_tests COMMAND q512_encryption_tests)
+
+    add_executable(q512_encrypted_ai_payload_poc_tests
+        tests/unit/encrypted_ai_payload_poc_tests.cpp)
+    target_link_libraries(q512_encrypted_ai_payload_poc_tests PRIVATE q512_core)
+    add_test(NAME q512_encrypted_ai_payload_poc_tests
+        COMMAND q512_encrypted_ai_payload_poc_tests)
+
+    add_executable(q512_transaction_crypto_tests tests/unit/transaction_crypto_tests.cpp)
+    target_link_libraries(q512_transaction_crypto_tests PRIVATE q512_core)
+    add_test(NAME q512_transaction_crypto_tests COMMAND q512_transaction_crypto_tests)
+
+    add_executable(q512_transaction_validation_tests tests/unit/transaction_validation_tests.cpp)
+    target_link_libraries(q512_transaction_validation_tests PRIVATE q512_core)
+    add_test(NAME q512_transaction_validation_tests COMMAND q512_transaction_validation_tests)
+
+    add_executable(q512_utxo_tests tests/unit/utxo_tests.cpp)
+    target_link_libraries(q512_utxo_tests PRIVATE q512_core)
+    add_test(NAME q512_utxo_tests COMMAND q512_utxo_tests)
+
+    add_executable(q512_block_tests tests/unit/block_tests.cpp)
+    target_link_libraries(q512_block_tests PRIVATE q512_core)
+    add_test(NAME q512_block_tests COMMAND q512_block_tests)
+
+    add_executable(q512_chain_tests tests/unit/chain_tests.cpp)
+    target_link_libraries(q512_chain_tests PRIVATE q512_core)
+    add_test(NAME q512_chain_tests COMMAND q512_chain_tests)
+
+    add_executable(q512_subsidy_tests tests/unit/subsidy_tests.cpp)
+    target_link_libraries(q512_subsidy_tests PRIVATE q512_core)
+    add_test(NAME q512_subsidy_tests COMMAND q512_subsidy_tests)
+
+    add_executable(q512_pow_tests tests/unit/pow_tests.cpp)
+    target_link_libraries(q512_pow_tests PRIVATE q512_core)
+    add_test(NAME q512_pow_tests COMMAND q512_pow_tests)
+
+    add_executable(q512_sync_tests tests/unit/sync_tests.cpp)
+    target_link_libraries(q512_sync_tests PRIVATE q512_core)
+    add_test(NAME q512_sync_tests COMMAND q512_sync_tests)
+
+    add_executable(q512_p2p_structured_robustness_tests
+        tests/unit/p2p_structured_robustness_tests.cpp)
+    target_link_libraries(q512_p2p_structured_robustness_tests PRIVATE q512_core)
+    add_test(NAME q512_p2p_structured_robustness_tests
+        COMMAND q512_p2p_structured_robustness_tests)
+
+    add_executable(q512_monetary_safety_tests tests/unit/monetary_safety_tests.cpp)
+    target_link_libraries(q512_monetary_safety_tests PRIVATE q512_core)
+    add_test(NAME q512_monetary_safety_tests COMMAND q512_monetary_safety_tests)
+
+    add_executable(q512_consensus_hardening_tests tests/unit/consensus_hardening_tests.cpp)
+    target_link_libraries(q512_consensus_hardening_tests PRIVATE q512_core)
+    add_test(NAME q512_consensus_hardening_tests COMMAND q512_consensus_hardening_tests)
+
+    add_executable(q512_activation_tests tests/unit/activation_tests.cpp)
+    target_link_libraries(q512_activation_tests PRIVATE q512_core)
+    add_test(NAME q512_activation_tests COMMAND q512_activation_tests)
+
+    add_executable(q512_freeze_readiness_tests tests/unit/freeze_readiness_tests.cpp)
+    target_link_libraries(q512_freeze_readiness_tests PRIVATE q512_core)
+    add_test(NAME q512_freeze_readiness_tests COMMAND q512_freeze_readiness_tests)
+
+    add_executable(q512_consensus_freeze_blocker_tests tests/unit/consensus_freeze_blocker_tests.cpp)
+    target_link_libraries(q512_consensus_freeze_blocker_tests PRIVATE q512_core)
+    add_test(NAME q512_consensus_freeze_blocker_tests COMMAND q512_consensus_freeze_blocker_tests)
+
+    add_executable(q512_chainstate_scalability_tests tests/unit/chainstate_scalability_tests.cpp)
+    target_link_libraries(q512_chainstate_scalability_tests PRIVATE q512_core)
+    add_test(NAME q512_chainstate_scalability_tests COMMAND q512_chainstate_scalability_tests)
+
+    add_executable(q512_capacity_measurement_tests
+        tests/unit/capacity_measurement_tests.cpp)
+    target_link_libraries(q512_capacity_measurement_tests PRIVATE q512_core)
+    add_test(NAME q512_capacity_measurement_tests
+        COMMAND q512_capacity_measurement_tests)
+
+    add_executable(q512_chain_exception_safety_tests tests/unit/chain_exception_safety_tests.cpp)
+    target_link_libraries(q512_chain_exception_safety_tests PRIVATE q512_core)
+    add_test(NAME q512_chain_exception_safety_tests COMMAND q512_chain_exception_safety_tests)
+
+    add_executable(q512_network_identity_tests tests/unit/network_identity_tests.cpp)
+    target_link_libraries(q512_network_identity_tests PRIVATE q512_core)
+    add_test(NAME q512_network_identity_tests COMMAND q512_network_identity_tests)
+
+    add_executable(q512_endpoint_tests tests/unit/endpoint_tests.cpp)
+    target_link_libraries(q512_endpoint_tests PRIVATE q512_core)
+    add_test(NAME q512_endpoint_tests COMMAND q512_endpoint_tests)
+endif()
+
+add_executable(q512d src/node/main.cpp)
+target_link_libraries(q512d PRIVATE q512_core)
+
+if(Q512_BUILD_TESTS)
+    add_executable(q512_live_encrypted_ai_payload_tests
+        tests/integration/live_encrypted_ai_payload_tests.cpp
+        src/miner/miner.cpp
+        src/miner/rpc_client.cpp)
+    target_link_libraries(q512_live_encrypted_ai_payload_tests PRIVATE q512_core)
+    add_dependencies(q512_live_encrypted_ai_payload_tests q512d)
+    add_test(NAME q512_live_encrypted_ai_payload_tests
+        COMMAND q512_live_encrypted_ai_payload_tests $<TARGET_FILE:q512d>)
+    set_tests_properties(q512_live_encrypted_ai_payload_tests PROPERTIES
+        LABELS "integration;crypto")
+endif()
+
+add_executable(q512-miner
+    src/miner/main.cpp
+    src/miner/miner.cpp
+    src/miner/rpc_client.cpp)
+target_link_libraries(q512-miner PRIVATE q512_core)
+
+add_executable(q512-p2q512
+    src/pool/p2q512_main.cpp
+    src/pool/share_target.cpp
+    src/pool/sharechain.cpp
+    src/pool/sharechain_protocol.cpp
+    src/pool/share_peer.cpp
+    src/pool/stratum_protocol.cpp
+    src/miner/miner.cpp
+    src/miner/rpc_client.cpp)
+target_link_libraries(q512-p2q512 PRIVATE q512_core)
+
+add_library(q512_reference_miner_core STATIC
+    src/core/types.cpp
+    src/core/serialize.cpp
+    src/consensus/pow.cpp
+    src/pool/share_target.cpp)
+target_include_directories(q512_reference_miner_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/RandomX/src)
+target_link_libraries(q512_reference_miner_core PUBLIC Boost::headers randomx)
+
+add_executable(q512-reference-miner
+    src/pool/reference_miner_main.cpp
+    src/pool/stratum_protocol.cpp)
+target_link_libraries(q512-reference-miner PRIVATE q512_reference_miner_core)
+if(WIN32)
+    target_link_libraries(q512-reference-miner PRIVATE ws2_32)
+endif()
+
+if(Q512_BUILD_TESTS)
+    add_executable(q512_sharechain_tests
+        tests/unit/sharechain_tests.cpp
+        src/pool/share_target.cpp
+        src/pool/sharechain.cpp
+        src/pool/sharechain_protocol.cpp)
+    target_link_libraries(q512_sharechain_tests PRIVATE q512_core)
+    add_test(NAME q512_sharechain_tests COMMAND q512_sharechain_tests)
+
+    add_executable(q512_p2q512_external_miner_tests
+        tests/integration/p2q512_external_miner_tests.cpp
+        src/pool/stratum_protocol.cpp
+        src/miner/rpc_client.cpp)
+    target_link_libraries(q512_p2q512_external_miner_tests PRIVATE q512_core)
+    add_dependencies(q512_p2q512_external_miner_tests q512d q512-p2q512 q512-reference-miner)
+    add_test(NAME q512_p2q512_external_miner_tests
+        COMMAND q512_p2q512_external_miner_tests
+            $<TARGET_FILE:q512d> $<TARGET_FILE:q512-p2q512>
+            $<TARGET_FILE:q512-reference-miner>)
+    set_tests_properties(q512_p2q512_external_miner_tests PROPERTIES LABELS "integration;mining")
+
+    add_executable(q512_p2q512_sharechain_integration_tests
+        tests/integration/p2q512_sharechain_integration_tests.cpp
+        src/pool/share_target.cpp
+        src/pool/sharechain.cpp
+        src/pool/sharechain_protocol.cpp
+        src/pool/stratum_protocol.cpp
+        src/miner/miner.cpp
+        src/miner/rpc_client.cpp)
+    target_link_libraries(q512_p2q512_sharechain_integration_tests PRIVATE q512_core)
+    add_dependencies(q512_p2q512_sharechain_integration_tests q512d q512-p2q512)
+    add_test(NAME q512_p2q512_sharechain_integration_tests
+        COMMAND q512_p2q512_sharechain_integration_tests
+            $<TARGET_FILE:q512d> $<TARGET_FILE:q512-p2q512>)
+    set_tests_properties(q512_p2q512_sharechain_integration_tests PROPERTIES
+        LABELS "integration;mining;p2q512")
+endif()
+
+if(Q512_BUILD_TESTS)
+    add_executable(q512_randomx_scaling_measurement
+        tests/tools/randomx_scaling_measurement.cpp)
+    target_link_libraries(q512_randomx_scaling_measurement PRIVATE q512_core)
+endif()
+
+add_executable(q512-wallet
+    src/wallet_cli/main.cpp
+    src/wallet_cli/wallet_cli.cpp
+    src/miner/rpc_client.cpp)
+target_link_libraries(q512-wallet PRIVATE q512_core)
+
+add_executable(q512-wallet-agent
+    src/wallet_agent/main.cpp
+    src/wallet/agent_safe_submission.cpp
+    src/wallet_cli/wallet_cli.cpp
+    src/miner/rpc_client.cpp)
+target_link_libraries(q512-wallet-agent PRIVATE q512_core)
+
+if(Q512_BUILD_TESTS)
+    add_executable(q512_miner_tests
+        tests/unit/miner_tests.cpp
+        src/miner/miner.cpp)
+    target_link_libraries(q512_miner_tests PRIVATE q512_core)
+    add_test(NAME q512_miner_tests COMMAND q512_miner_tests)
+endif()
+
+if(Q512_BUILD_TESTS AND NOT Q512_ENABLE_PROVISIONAL_MAINNET)
+    add_test(
+        NAME q512_production_help_tests
+        COMMAND ${CMAKE_COMMAND}
+            -DQ512D=$<TARGET_FILE:q512d>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/production_help_test.cmake
+    )
+endif()
+
+add_executable(q512_node_db_tests tests/unit/node_db_tests.cpp)
+target_link_libraries(q512_node_db_tests PRIVATE q512_core)
+add_test(NAME q512_node_db_tests COMMAND q512_node_db_tests)
+
+add_executable(q512_db_read_classification_tests
+    tests/unit/db_read_classification_tests.cpp)
+target_link_libraries(q512_db_read_classification_tests PRIVATE q512_core)
+add_test(
+    NAME q512_db_read_classification_tests
+    COMMAND q512_db_read_classification_tests)
+
+add_executable(q512_db_corruption_tests
+    tests/unit/db_corruption_tests.cpp)
+target_link_libraries(q512_db_corruption_tests PRIVATE q512_core)
+add_test(NAME q512_db_corruption_tests COMMAND q512_db_corruption_tests)
+
+add_executable(q512_block_persistence_tests tests/unit/block_persistence_tests.cpp)
+target_link_libraries(q512_block_persistence_tests PRIVATE q512_core)
+add_test(NAME q512_block_persistence_tests COMMAND q512_block_persistence_tests)
+
+add_executable(q512_block_reorg_persistence_tests tests/unit/block_reorg_persistence_tests.cpp)
+target_link_libraries(q512_block_reorg_persistence_tests PRIVATE q512_core)
+add_test(NAME q512_block_reorg_persistence_tests COMMAND q512_block_reorg_persistence_tests)
+
+add_executable(q512_db_write_atomicity_tests
+    tests/unit/db_write_atomicity_tests.cpp)
+target_link_libraries(q512_db_write_atomicity_tests PRIVATE q512_core)
+target_link_options(q512_db_write_atomicity_tests PRIVATE
+    "-Wl,--wrap=mdb_put"
+    "-Wl,--wrap=mdb_txn_commit")
+add_test(NAME q512_db_write_atomicity_tests COMMAND q512_db_write_atomicity_tests)
+
+add_executable(q512_block_template_rpc_tests tests/unit/block_template_rpc_tests.cpp)
+target_link_libraries(q512_block_template_rpc_tests PRIVATE q512_core)
+add_test(NAME q512_block_template_rpc_tests COMMAND q512_block_template_rpc_tests)
+
+add_executable(q512_rpc_lifecycle_tests tests/unit/rpc_lifecycle_tests.cpp)
+target_link_libraries(q512_rpc_lifecycle_tests PRIVATE q512_core)
+add_test(NAME q512_rpc_lifecycle_tests COMMAND q512_rpc_lifecycle_tests)
+
+add_executable(q512_mempool_tests tests/unit/mempool_tests.cpp)
+target_link_libraries(q512_mempool_tests PRIVATE q512_core)
+add_test(NAME q512_mempool_tests COMMAND q512_mempool_tests)
+
+add_executable(q512_p2p_integration_tests tests/unit/p2p_integration_tests.cpp)
+target_link_libraries(q512_p2p_integration_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_integration_tests COMMAND q512_p2p_integration_tests)
+
+add_executable(q512_p2p_sync_integration_tests tests/unit/p2p_sync_integration_tests.cpp)
+target_link_libraries(q512_p2p_sync_integration_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_sync_integration_tests COMMAND q512_p2p_sync_integration_tests)
+
+add_executable(q512_p2p_ipv6_integration_tests tests/unit/p2p_ipv6_integration_tests.cpp)
+target_link_libraries(q512_p2p_ipv6_integration_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_ipv6_integration_tests COMMAND q512_p2p_ipv6_integration_tests)
+set_tests_properties(q512_p2p_ipv6_integration_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(q512_p2p_limits_tests tests/unit/p2p_limits_tests.cpp)
+target_link_libraries(q512_p2p_limits_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_limits_tests COMMAND q512_p2p_limits_tests)
+
+add_executable(q512_p2p_transaction_gating_tests tests/unit/p2p_transaction_gating_tests.cpp)
+target_link_libraries(q512_p2p_transaction_gating_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_transaction_gating_tests COMMAND q512_p2p_transaction_gating_tests)
+
+add_executable(q512_p2p_soak_tests tests/unit/p2p_soak_tests.cpp)
+target_link_libraries(q512_p2p_soak_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_soak_ipv4_tests COMMAND q512_p2p_soak_tests ipv4)
+add_test(NAME q512_p2p_soak_ipv6_tests COMMAND q512_p2p_soak_tests ipv6)
+set_tests_properties(q512_p2p_soak_ipv6_tests PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(q512_address_tests tests/unit/address_tests.cpp)
+target_link_libraries(q512_address_tests PRIVATE q512_core)
+add_test(NAME q512_address_tests COMMAND q512_address_tests)
+
+add_executable(q512_wallet_tests tests/unit/wallet_tests.cpp)
+target_link_libraries(q512_wallet_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_tests COMMAND q512_wallet_tests)
+
+add_executable(q512_wallet_atomic_write_tests tests/unit/wallet_atomic_write_tests.cpp)
+target_link_libraries(q512_wallet_atomic_write_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_atomic_write_tests COMMAND q512_wallet_atomic_write_tests)
+
+add_executable(q512_wallet_e2e_tests tests/unit/wallet_e2e_tests.cpp)
+target_link_libraries(q512_wallet_e2e_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_e2e_tests COMMAND q512_wallet_e2e_tests)
+
+add_executable(q512_wallet_scan_rpc_tests tests/unit/wallet_scan_rpc_tests.cpp)
+target_link_libraries(q512_wallet_scan_rpc_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_scan_rpc_tests COMMAND q512_wallet_scan_rpc_tests)
+
+add_executable(q512_wallet_cli_tests
+    tests/unit/wallet_cli_tests.cpp
+    src/wallet_cli/wallet_cli.cpp)
+target_link_libraries(q512_wallet_cli_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_cli_tests COMMAND q512_wallet_cli_tests)
+
+add_executable(q512_wallet_reorg_rescan_tests
+    tests/unit/wallet_reorg_rescan_tests.cpp
+    src/wallet_cli/wallet_cli.cpp)
+target_link_libraries(q512_wallet_reorg_rescan_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_reorg_rescan_tests COMMAND q512_wallet_reorg_rescan_tests)
+
+add_executable(q512_agent_safe_wallet_tests tests/unit/agent_safe_wallet_tests.cpp)
+target_link_libraries(q512_agent_safe_wallet_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_wallet_tests COMMAND q512_agent_safe_wallet_tests)
+
+add_executable(q512_agent_safe_submission_ambiguity_tests
+    tests/unit/agent_safe_submission_ambiguity_tests.cpp
+    src/wallet/agent_safe_submission.cpp
+    src/wallet_cli/wallet_cli.cpp
+    src/miner/rpc_client.cpp)
+target_link_libraries(q512_agent_safe_submission_ambiguity_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_submission_ambiguity_tests COMMAND q512_agent_safe_submission_ambiguity_tests)
+
+add_executable(q512_agent_safe_adapter_tests tests/unit/agent_safe_adapter_tests.cpp)
+target_link_libraries(q512_agent_safe_adapter_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_adapter_tests COMMAND q512_agent_safe_adapter_tests)
+
+add_executable(q512_agent_safe_proposal_capacity_tests tests/unit/agent_safe_proposal_capacity_tests.cpp)
+target_link_libraries(q512_agent_safe_proposal_capacity_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_proposal_capacity_tests COMMAND q512_agent_safe_proposal_capacity_tests)
+
+add_executable(q512_agent_safe_state_persistence_tests tests/unit/agent_safe_state_persistence_tests.cpp)
+target_link_libraries(q512_agent_safe_state_persistence_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_state_persistence_tests COMMAND q512_agent_safe_state_persistence_tests)
+
+add_executable(q512_authorization_artifact_tests tests/unit/authorization_artifact_tests.cpp)
+target_link_libraries(q512_authorization_artifact_tests PRIVATE q512_core)
+add_test(NAME q512_authorization_artifact_tests COMMAND q512_authorization_artifact_tests)
+
+add_executable(q512_agent_safe_ipc_tests tests/unit/agent_safe_ipc_tests.cpp)
+target_link_libraries(q512_agent_safe_ipc_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_ipc_tests COMMAND q512_agent_safe_ipc_tests)
+
+add_executable(q512_agent_safe_ipc_lifecycle_tests tests/unit/agent_safe_ipc_lifecycle_tests.cpp)
+target_link_libraries(q512_agent_safe_ipc_lifecycle_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_ipc_lifecycle_tests COMMAND q512_agent_safe_ipc_lifecycle_tests)
+
+add_executable(q512_agent_safe_ipc_client_tests tests/unit/agent_safe_ipc_client_tests.cpp)
+target_link_libraries(q512_agent_safe_ipc_client_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_ipc_client_tests COMMAND q512_agent_safe_ipc_client_tests)
+
+if(Q512_BUILD_TESTS)
+    function(q512_label_tests labels)
+        foreach(test_name IN LISTS ARGN)
+            set_tests_properties(${test_name} PROPERTIES LABELS "${labels}")
+        endforeach()
+    endfunction()
+
+    q512_label_tests("fast;normal;checkpoint"
+        q512_core_tests
+        q512_serialization_tests
+        q512_subsidy_tests
+        q512_freeze_readiness_tests
+        q512_endpoint_tests
+        q512_address_tests
+    )
+
+    q512_label_tests("fast;normal;crypto;checkpoint"
+        q512_encryption_tests
+        q512_transaction_crypto_tests
+        q512_transaction_validation_tests
+        q512_utxo_tests
+    )
+
+    q512_label_tests("normal;crypto;checkpoint"
+        q512_block_tests
+        q512_chain_tests
+        q512_pow_tests
+        q512_monetary_safety_tests
+        q512_consensus_hardening_tests
+        q512_wallet_tests
+        q512_wallet_e2e_tests
+        q512_wallet_scan_rpc_tests
+        q512_wallet_cli_tests
+        q512_miner_tests
+    )
+
+    q512_label_tests("normal;checkpoint"
+        q512_sync_tests
+        q512_chain_exception_safety_tests
+    )
+
+    q512_label_tests("normal;integration;checkpoint"
+        q512_activation_tests
+        q512_node_db_tests
+        q512_db_read_classification_tests
+        q512_db_corruption_tests
+    )
+
+    q512_label_tests("normal;integration;crypto;checkpoint"
+        q512_block_template_rpc_tests
+        q512_mempool_tests
+    )
+
+    q512_label_tests("crypto;checkpoint"
+        q512_consensus_freeze_blocker_tests
+        q512_chainstate_scalability_tests
+    )
+
+    q512_label_tests("integration;checkpoint"
+        q512_network_identity_tests
+        q512_block_persistence_tests
+        q512_block_reorg_persistence_tests
+        q512_db_write_atomicity_tests
+        q512_p2p_integration_tests
+        q512_p2p_sync_integration_tests
+        q512_p2p_ipv6_integration_tests
+    )
+
+    q512_label_tests("soak;checkpoint"
+        q512_p2p_soak_ipv4_tests
+        q512_p2p_soak_ipv6_tests
+    )
+
+    if(NOT Q512_ENABLE_PROVISIONAL_MAINNET)
+        q512_label_tests("fast;normal;checkpoint"
+            q512_production_help_tests
+        )
+    endif()
+endif()
+
+if(Q512_BUILD_GUI)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
+
+    add_executable(q512_gui
+        src/gui/main.cpp
+        src/gui/mainwindow.cpp
+        src/gui/mainwindow.hpp
+        src/gui/wallet_agent_bridge.cpp
+        src/gui/wallet_agent_bridge.hpp
+        src/gui/wallet_agent_transaction_bridge.cpp
+        src/gui/wallet_agent_transaction_bridge.hpp
+    )
+
+    target_link_libraries(q512_gui PRIVATE
+        q512_core
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets
+        Qt6::Network
+    )
+
+    set_target_properties(q512_gui PROPERTIES OUTPUT_NAME q512-qt AUTOMOC ON)
+
+    if(Q512_BUILD_TESTS)
+        add_executable(q512_wallet_agent_bridge_tests
+            tests/unit/wallet_agent_bridge_tests.cpp
+            src/gui/wallet_agent_bridge.cpp
+            src/gui/wallet_agent_bridge.hpp)
+        target_link_libraries(q512_wallet_agent_bridge_tests PRIVATE q512_core Qt6::Core)
+        set_target_properties(q512_wallet_agent_bridge_tests PROPERTIES AUTOMOC ON)
+        add_test(NAME q512_wallet_agent_bridge_tests COMMAND q512_wallet_agent_bridge_tests)
+        add_executable(q512_wallet_agent_transaction_bridge_tests
+            tests/unit/wallet_agent_transaction_bridge_tests.cpp
+            src/gui/wallet_agent_transaction_bridge.cpp
+            src/gui/wallet_agent_transaction_bridge.hpp)
+        target_link_libraries(q512_wallet_agent_transaction_bridge_tests PRIVATE q512_core Qt6::Core)
+        set_target_properties(q512_wallet_agent_transaction_bridge_tests PROPERTIES AUTOMOC ON)
+        add_test(NAME q512_wallet_agent_transaction_bridge_tests COMMAND q512_wallet_agent_transaction_bridge_tests)
+        add_executable(q512_gui_fee_priority_tests
+            tests/unit/gui_fee_priority_tests.cpp
+            src/gui/mainwindow.cpp
+            src/gui/mainwindow.hpp
+            src/gui/wallet_agent_bridge.cpp
+            src/gui/wallet_agent_bridge.hpp
+            src/gui/wallet_agent_transaction_bridge.cpp
+            src/gui/wallet_agent_transaction_bridge.hpp)
+        target_link_libraries(q512_gui_fee_priority_tests PRIVATE q512_core Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
+        set_target_properties(q512_gui_fee_priority_tests PROPERTIES AUTOMOC ON)
+        add_test(NAME q512_gui_fee_priority_tests COMMAND q512_gui_fee_priority_tests)
+        set_tests_properties(q512_gui_fee_priority_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
+endif()
+
+add_executable(q512_p2p_transaction_relay_load_tests tests/unit/p2p_transaction_relay_load_tests.cpp)
+target_link_libraries(q512_p2p_transaction_relay_load_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_transaction_relay_load_tests COMMAND q512_p2p_transaction_relay_load_tests)

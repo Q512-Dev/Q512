@@ -1,0 +1,35 @@
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+#include "core/types.hpp"
+
+namespace q512::miner {
+
+inline constexpr std::size_t MAX_MINER_THREADS = 256;
+
+struct Config {
+    std::string rpc_host{"127.0.0.1"};
+    std::uint16_t rpc_port{51213};
+    std::size_t threads{1};
+    Bytes payout_commitment{};
+};
+
+struct Template {
+    Block block{};
+    std::uint64_t height{0};
+};
+
+bool ParseConfig(int argc, char** argv, Config& config, bool& help);
+bool ParseTemplateResponse(const std::string& response, Template& block_template);
+std::string BuildTemplateRequest(const Bytes& payout_commitment);
+std::string BuildSubmitRequest(const Block& block);
+std::uint64_t WorkerNonce(std::uint64_t start, std::size_t worker, std::size_t workers);
+
+enum class SubmitResult { Accepted, Duplicate, SideChain, Rejected, Error };
+SubmitResult ClassifySubmitResponse(const std::string& response);
+
+} // namespace q512::miner

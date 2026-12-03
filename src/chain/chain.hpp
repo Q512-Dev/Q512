@@ -1,0 +1,199 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <boost/multiprecision/cpp_int.hpp>
+
+#include "chain/block.hpp"
+#include "consensus/chain_params.hpp"
+#include "consensus/consensus.hpp"
+#include "consensus/utxo.hpp"
+
+namespace q512 {
+
+using ChainWork = boost::multiprecision::cpp_int;
+
+/*
+ * Spendable scripts are fixed at 32 bytes, so a delta entry is less than
+ * three times the corresponding minimum input/output wire contribution.
+ * Eight block sizes leaves conservative room for both spent and created
+ * entries plus height/coinbase metadata without making this a consensus cap.
+ */
+inline constexpr std::size_t MAX_SERIALIZED_UTXO_DELTA_SIZE =
+    8 * MAX_BLOCK_SIZE;
+
+/* Reversible UTXO changes made by one block. */
+struct UtxoDelta
+{
+    UtxoSet spent{};
+    UtxoSet created{};
+};
+
+struct BlockIndex
+{
+    BlockHeader header{};
+    BlockHash previous{};
+    std::uint64_t height{0};
+    ChainWork chain_work{0};
+    UtxoDelta undo{};
+};
+
+/* Coherent immutable inputs for constructing the next block candidate. */
+struct NextBlockSnapshot
+{
+    BlockHash tip_hash{};
+    std::uint64_t current_height{0};
+    std::uint64_t next_height{0};
+    std::uint64_t tip_timestamp{0};
+    std::uint64_t median_time_past{0};
+    std::uint64_t minimum_timestamp{0};
+    std::uint32_t next_bits{0};
+    ChainParams params{};
+};
+
+struct OwnedUtxo
+{
+    OutPoint outpoint{};
+    UtxoEntry entry{};
+    bool spendable{false};
+};
+
+/*
+ * Allocation-complete, reversible application of one UTXO delta.
+ * All map nodes in additions/expected_removed are copied before the active
+ * view is touched. Apply/revert then transfer existing node handles only.
+ */
+struct PreparedUtxoTransition
+{
+    UtxoSet expected_removed{};
+    UtxoSet additions{};
+    UtxoSet removed_nodes{};
+    std::vector<OutPoint> added_points{};
+    bool applied{false};
+};
+
+struct PreparedBlock
+{
+    BlockHash hash{};
+    BlockIndex index{};
+    std::vector<BlockHash> disconnect{};
+    std::vector<BlockHash> connect{};
+    std::vector<PreparedUtxoTransition> utxo_transitions{};
+    std::uint64_t fork_height{0};
+    bool becomes_active{false};
+    bool staged{false};
+};
+
+class ChainState
+{
+public:
+    explicit ChainState(
+        const ChainParams& params = MainnetParams());
+
+    bool InitializeGenesis(const Block& genesis);
+    bool AddBlock(const Block& block);
+    bool AddBlock(const Block& block, std::uint64_t current_time);
+
+    ValidationResult AddBlockDetailed(
+        const Block& block,
+        std::optional<std::uint64_t> current_time = std::nullopt);
+
+    ValidationResult PrepareBlock(
+        const Block& block,
+        std::optional<std::uint64_t> current_time,
+        PreparedBlock& prepared);
+
+    /* The owner must keep external ChainState synchronization held. */
+    bool StagePreparedBlock(PreparedBlock& prepared);
+    void RollbackPreparedBlock(PreparedBlock& prepared) noexcept;
+    void FinalizePreparedBlock(PreparedBlock& prepared) noexcept;
+
+    bool RecoverFromBlocks(
+        const std::vector<std::pair<BlockHash, Block>>& blocks,
+        const BlockHash& stored_tip);
+
+    bool HasTip() const;
+    bool HasBlock(const BlockHash& hash) const;
+    std::uint64_t Height() const;
+    const BlockHash& Tip() const;
+    const BlockHeader& TipHeader() const;
+    ChainWork TipWork() const;
+    const ChainParams& Params() const;
+
+    /* The owner must keep external ChainState synchronization held. */
+    bool GetNextBlockSnapshot(NextBlockSnapshot& snapshot) const;
+
+    /*
+     * Validate inputs and the declared fee against the active UTXO view at
+     * the next height. The owner must keep external synchronization held.
+     */
+    ValidationResult ValidateTransactionAgainstActiveUtxos(
+        const Transaction& transaction,
+        std::uint64_t& fee) const;
+
+    bool GetActiveBlockHash(std::uint64_t height, BlockHash& hash) const;
+    bool GetActiveBlockHeight(const BlockHash& hash, std::uint64_t& height) const;
+    bool GetMedianTimePast(const BlockHash& parent, std::uint64_t& median_time) const;
+    bool GetUtxoEntry(
+        const BlockHash& at_block,
+        const OutPoint& outpoint,
+        UtxoEntry& entry) const;
+    bool GetOwnedUtxos(
+        const Bytes& ownership_commitment,
+        std::size_t maximum,
+        std::vector<OwnedUtxo>& outputs) const;
+    bool GetUndoData(const BlockHash& hash, Bytes& serialized) const;
+
+    std::size_t ActiveUtxoCount() const noexcept;
+    std::size_t UndoEntryCount() const noexcept;
+    std::size_t BlockIndexCount() const noexcept;
+
+private:
+    const BlockIndex* FindIndex(const BlockHash& hash) const;
+
+    ValidationResult ValidateBlockAgainstView(
+        const Block& block,
+        const BlockIndex& parent,
+        std::optional<std::uint64_t> current_time,
+        UtxoSet& view,
+        BlockIndex& index) const;
+
+    bool BuildTransition(
+        const BlockHash& from,
+        const BlockHash& to,
+        std::vector<BlockHash>& disconnect,
+        std::vector<BlockHash>& connect,
+        std::uint64_t& fork_height) const;
+    bool ConnectDelta(const UtxoDelta& delta, UtxoSet& view) const;
+    bool DisconnectDelta(const UtxoDelta& delta, UtxoSet& view) const;
+
+    ChainParams params_{};
+    std::map<BlockHash, BlockIndex> blocks_{};
+    std::vector<BlockHash> active_chain_{};
+    UtxoSet active_utxos_{};
+    BlockHash tip_hash_{};
+    bool initialized_{false};
+};
+
+bool SerializeUtxoDelta(const UtxoDelta& delta, Bytes& serialized);
+bool DeserializeUtxoDelta(const Bytes& serialized, UtxoDelta& delta);
+
+namespace testing {
+
+enum class UtxoFailurePoint
+{
+    None,
+    DeltaRecord,
+    ConnectPreparation,
+    DisconnectPreparation
+};
+
+void SetUtxoFailurePoint(UtxoFailurePoint point) noexcept;
+
+} // namespace testing
+
+} // namespace q512

@@ -1,0 +1,20 @@
+# Build output (rebuildable)
+build/
+build-*/
+cmake-build-*/
+out/
+CMakeUserPresets.json
+compile_commands.json
+
+# Local node / wallet state
+data/
+node*-data/
+*.db
+*.mdb
+*.log
+*.q5w
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
