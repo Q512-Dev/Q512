@@ -633,6 +633,7 @@ option(Q512_BUILD_WALLET_GUI "Build q512-gui (Dear ImGui + SDL2 desktop wallet)"
 
 set(Q512_WALLET_GUI_LOGIC_SOURCES
     src/wallet_gui/cargo.cpp
+    src/wallet_gui/text_edit.cpp
     src/wallet_gui/backend.cpp
     src/wallet_gui/platform.cpp
     src/wallet_cli/wallet_cli.cpp

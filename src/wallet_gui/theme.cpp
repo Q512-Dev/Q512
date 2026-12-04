@@ -1,10 +1,12 @@
 #include "wallet_gui/theme.hpp"
+#include "wallet_gui/text_edit.hpp"
 
 #include "wallet_gui/app.hpp"
 
 #include "imgui_internal.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace q512::gui::theme {
 
@@ -224,6 +226,135 @@ void ProgressBar(float fraction, const ImVec2& size_arg, const ImVec4& color)
     const float f = std::clamp(fraction, 0.0f, 1.0f);
     if (f > 0) draw->AddRectFilled(pos, ImVec2(pos.x + std::max(size.y, size.x * f), pos.y + size.y), ImGui::GetColorU32(color), size.y / 2);
     ImGui::Dummy(size);
+}
+
+
+namespace {
+
+// Selection for the field whose menu is open, kept after the input loses focus.
+ImGuiID g_menu_id = 0;
+TextRange g_menu_range{};
+ImGuiID g_select_all_id = 0;
+
+void RememberRange(ImGuiID id)
+{
+    if (ImGuiInputTextState* state = ImGui::GetInputTextState(id)) {
+        g_menu_id = id;
+        if (state->HasSelection()) {
+            g_menu_range.start = state->GetSelectionStart();
+            g_menu_range.end = state->GetSelectionEnd();
+        } else {
+            const int caret = state->GetCursorPos();
+            g_menu_range.start = g_menu_range.end = caret;
+        }
+    }
+}
+
+void ApplyPendingSelectAll(ImGuiID id)
+{
+    if (g_select_all_id != id) return;
+    if (ImGuiInputTextState* state = ImGui::GetInputTextState(id)) {
+        state->SelectAll();
+        g_select_all_id = 0;
+    }
+}
+
+} // namespace
+
+void TextContextMenu(char* buf, std::size_t buf_size, ImGuiInputTextFlags flags)
+{
+    const ImGuiID id = ImGui::GetItemID();
+    if (g_select_all_id == id && ImGui::GetInputTextState(id) == nullptr)
+        ImGui::SetKeyboardFocusHere(-1);
+    RememberRange(id);
+    ApplyPendingSelectAll(id);
+    if (!ImGui::BeginPopupContextItem()) return;
+
+    const bool read_only = (flags & ImGuiInputTextFlags_ReadOnly) != 0;
+    const bool password = (flags & ImGuiInputTextFlags_Password) != 0;
+    const bool decimal = (flags & ImGuiInputTextFlags_CharsDecimal) != 0;
+    TextRange range = (g_menu_id == id) ? g_menu_range : TextRange{0, 0};
+    range = ClampTextRange(buf, range);
+    const bool has_text = buf && buf[0] != '\0';
+    const char* clip = ImGui::GetClipboardText();
+    const bool has_clip = clip != nullptr && clip[0] != '\0';
+    // Copy/Cut use the selection when there is one, otherwise the whole field.
+    const bool can_copy = has_text && !password;
+    const bool can_cut = can_copy && !read_only;
+    const bool can_paste = !read_only && has_clip;
+    const bool can_select = has_text;
+
+    if (ImGui::MenuItem("Paste", "Ctrl+V", false, can_paste)) {
+        if (PasteTextRange(buf, buf_size, range, clip, decimal)) {
+            g_menu_range = range;
+            if (ImGuiInputTextState* state = ImGui::GetInputTextState(id)) {
+                state->ReloadUserBufAndMoveToEnd();
+            }
+        }
+    }
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, can_copy)) {
+        const std::string taken = CopyTextRange(buf, range);
+        if (!taken.empty()) ImGui::SetClipboardText(taken.c_str());
+    }
+    if (ImGui::MenuItem("Cut", "Ctrl+X", false, can_cut)) {
+        const std::string taken = CutTextRange(buf, buf_size, range);
+        if (!taken.empty()) {
+            ImGui::SetClipboardText(taken.c_str());
+            g_menu_range = range;
+            if (ImGuiInputTextState* state = ImGui::GetInputTextState(id)) {
+                state->ReloadUserBufAndKeepSelection();
+            }
+        }
+    }
+    if (ImGui::MenuItem("Select all", "Ctrl+A", false, can_select)) {
+        SelectAllText(buf, range);
+        g_menu_range = range;
+        g_select_all_id = id;
+        if (ImGuiInputTextState* state = ImGui::GetInputTextState(id)) {
+            state->SelectAll();
+            g_select_all_id = 0;
+        }
+    }
+    ImGui::EndPopup();
+}
+
+void ReadOnlyTextContextMenu(const char* text, const char* menu_id)
+{
+    // Text() items have no ImGui ID, so the popup id must be explicit.
+    if (!ImGui::BeginPopupContextItem(menu_id)) return;
+    const bool has_text = text != nullptr && text[0] != '\0';
+    ImGui::MenuItem("Paste", "Ctrl+V", false, false);
+    if (ImGui::MenuItem("Copy", "Ctrl+C", false, has_text)) ImGui::SetClipboardText(text);
+    ImGui::MenuItem("Cut", "Ctrl+X", false, false);
+    ImGui::MenuItem("Select all", "Ctrl+A", false, false);
+    ImGui::EndPopup();
+}
+
+bool InputText(const char* label, char* buf, std::size_t buf_size, ImGuiInputTextFlags flags)
+{
+    if (g_select_all_id != 0) {
+        // Focus the field before it is submitted so Select all can highlight.
+        // The id is matched after the call via GetItemID().
+    }
+    const bool changed = ImGui::InputText(label, buf, buf_size, flags);
+    TextContextMenu(buf, buf_size, flags);
+    return changed;
+}
+
+bool InputTextWithHint(const char* label, const char* hint, char* buf, std::size_t buf_size,
+                       ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data)
+{
+    const bool changed = ImGui::InputTextWithHint(label, hint, buf, buf_size, flags, callback, user_data);
+    TextContextMenu(buf, buf_size, flags);
+    return changed;
+}
+
+bool InputTextMultiline(const char* label, char* buf, std::size_t buf_size, const ImVec2& size,
+                        ImGuiInputTextFlags flags)
+{
+    const bool changed = ImGui::InputTextMultiline(label, buf, buf_size, size, flags);
+    TextContextMenu(buf, buf_size, flags);
+    return changed;
 }
 
 } // namespace q512::gui::theme

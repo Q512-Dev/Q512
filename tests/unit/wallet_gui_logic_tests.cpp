@@ -12,6 +12,7 @@
 #include "wallet_gui/backend.hpp"
 #include "wallet_gui/cargo.hpp"
 #include "wallet_gui/platform.hpp"
+#include "wallet_gui/text_edit.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -181,6 +182,45 @@ void MinerLines()
                                   hs, hashes, have_hs, have_hashes));
 }
 
+void TextEdit()
+{
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "hello world");
+    TextRange all{0, 11};
+    Q512_REQUIRE(CopyTextRange(buf, all) == "hello world");
+    Q512_REQUIRE(CopyTextRange(buf, TextRange{0, 0}) == "hello world"); // no selection: whole field
+    Q512_REQUIRE(CopyTextRange(buf, TextRange{6, 11}) == "world");
+
+    TextRange range{6, 11};
+    Q512_REQUIRE(CutTextRange(buf, sizeof buf, range) == "world");
+    Q512_REQUIRE(std::string(buf) == "hello ");
+    Q512_REQUIRE(range.start == 6 && range.end == 6);
+
+    Q512_REQUIRE(PasteTextRange(buf, sizeof buf, range, "Q512", false));
+    Q512_REQUIRE(std::string(buf) == "hello Q512");
+
+    // Decimal paste strips letters and extra dots.
+    std::snprintf(buf, sizeof buf, "1");
+    range = TextRange{1, 1};
+    Q512_REQUIRE(PasteTextRange(buf, sizeof buf, range, "2.5abc.7", true));
+    Q512_REQUIRE(std::string(buf) == "12.57");
+
+    // Paste replaces a selection and stays within the buffer.
+    std::snprintf(buf, sizeof buf, "abcdef");
+    range = TextRange{2, 4}; // "cd"
+    Q512_REQUIRE(PasteTextRange(buf, sizeof buf, range, "XYZ", false));
+    Q512_REQUIRE(std::string(buf) == "abXYZef");
+
+    char small[8];
+    std::snprintf(small, sizeof small, "ab");
+    range = TextRange{2, 2};
+    Q512_REQUIRE(PasteTextRange(small, sizeof small, range, "123456789", false));
+    Q512_REQUIRE(std::string(small) == "ab12345"); // 7 chars + NUL
+
+    std::snprintf(buf, sizeof buf, "pay me");
+    Q512_REQUIRE(SelectAllText(buf, range) && range.start == 0 && range.end == 6);
+}
+
 void Payout()
 {
     Bytes commitment;
@@ -201,6 +241,7 @@ int main()
     Console();
     Conf();
     MinerLines();
+    TextEdit();
     Payout();
     std::puts("wallet gui logic tests passed");
     return 0;

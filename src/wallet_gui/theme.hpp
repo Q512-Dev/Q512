@@ -3,6 +3,8 @@
 
 #include "imgui.h"
 
+#include <cstddef>
+
 namespace q512::gui {
 struct Fonts;
 }
@@ -44,5 +46,18 @@ void EndCard();
 void Caption(const Fonts& fonts, const char* text);
 void PageTitle(const Fonts& fonts, const char* title, const char* subtitle);
 void ProgressBar(float fraction, const ImVec2& size, const ImVec4& color = Gold);
+
+// Input wrappers that add a right-click menu: Paste, Copy, Cut, Select all.
+// Password fields disable Copy and Cut. Read-only fields disable Cut and Paste.
+bool InputText(const char* label, char* buf, std::size_t buf_size, ImGuiInputTextFlags flags = 0);
+bool InputTextWithHint(const char* label, const char* hint, char* buf, std::size_t buf_size,
+                       ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr, void* user_data = nullptr);
+bool InputTextMultiline(const char* label, char* buf, std::size_t buf_size, const ImVec2& size = ImVec2(0, 0),
+                        ImGuiInputTextFlags flags = 0);
+// Right-click menu for the last item, operating on buf (must outlive the popup).
+void TextContextMenu(char* buf, std::size_t buf_size, ImGuiInputTextFlags flags = 0);
+// Right-click menu for a read-only string shown as the last item (Copy / Select all;
+// Cut and Paste are listed but disabled).
+void ReadOnlyTextContextMenu(const char* text, const char* menu_id);
 
 } // namespace q512::gui::theme

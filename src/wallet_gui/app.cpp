@@ -457,13 +457,13 @@ void App::DrawWalletSetup()
     ImGui::Spacing();
     ImGui::TextColored(theme::Muted, "Wallet file");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##newpath", setup_path_, sizeof setup_path_);
+    theme::InputText("##newpath", setup_path_, sizeof setup_path_);
     ImGui::TextColored(theme::Muted, "Password");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##pw1", new_pw_, sizeof new_pw_, ImGuiInputTextFlags_Password);
+    theme::InputText("##pw1", new_pw_, sizeof new_pw_, ImGuiInputTextFlags_Password);
     ImGui::TextColored(theme::Muted, "Repeat password");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##pw2", new_pw2_, sizeof new_pw2_, ImGuiInputTextFlags_Password);
+    theme::InputText("##pw2", new_pw2_, sizeof new_pw2_, ImGuiInputTextFlags_Password);
     ImGui::Spacing();
     const bool can = std::strlen(new_pw_) >= 8 && std::strcmp(new_pw_, new_pw2_) == 0;
     ImGui::BeginDisabled(!can || !tasks_.empty());
@@ -500,7 +500,7 @@ void App::DrawWalletSetup()
     static char open_path[512] = "";
     if (open_path[0] == 0) std::snprintf(open_path, sizeof open_path, "%s", wallet_path_.c_str());
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##openpath", open_path, sizeof open_path);
+    theme::InputText("##openpath", open_path, sizeof open_path);
     ImGui::Spacing();
     if (theme::GoldButton("Open wallet", ImVec2(-1, 0))) OpenWallet(open_path);
     ImGui::Spacing();
@@ -591,6 +591,7 @@ void App::DrawOverview()
     ImGui::PushFont(fonts_.mono);
     ImGui::TextColored(theme::Cream, "%s", address_.c_str());
     ImGui::PopFont();
+    theme::ReadOnlyTextContextMenu(address_.c_str(), "##overview_addr_menu");
     ImGui::SameLine();
     if (ImGui::SmallButton("Copy##addr")) { ImGui::SetClipboardText(address_.c_str()); Toast("Address copied."); }
     ImGui::TextColored(theme::Faint, "Wallet file: %s", wallet_path_.c_str());
@@ -607,7 +608,7 @@ void App::DrawSend()
     ImGui::TextColored(theme::Muted, "Recipient address");
     ImGui::SetNextItemWidth(-1);
     ImGui::PushFont(fonts_.mono);
-    if (ImGui::InputTextWithHint("##to", "q51...", send_to_, sizeof send_to_)) have_prepared_ = false;
+    if (theme::InputTextWithHint("##to", "q51...", send_to_, sizeof send_to_)) have_prepared_ = false;
     ImGui::PopFont();
     Bytes dest;
     const bool to_ok = ParsePayout(send_to_, dest);
@@ -615,7 +616,7 @@ void App::DrawSend()
     ImGui::Spacing();
     ImGui::TextColored(theme::Muted, "Amount (Q512)");
     ImGui::SetNextItemWidth(220 * scale_);
-    if (ImGui::InputTextWithHint("##amt", "0.00", send_amount_, sizeof send_amount_, ImGuiInputTextFlags_CharsDecimal)) have_prepared_ = false;
+    if (theme::InputTextWithHint("##amt", "0.00", send_amount_, sizeof send_amount_, ImGuiInputTextFlags_CharsDecimal)) have_prepared_ = false;
     ImGui::SameLine();
     ImGui::TextColored(theme::Faint, "Spendable: %s", status_.wallet_ok ? FormatCoins(status_.spendable).c_str() : "--");
     Amount amount = 0;
@@ -750,48 +751,12 @@ void App::DrawSend()
 void App::DrawReceive()
 {
     theme::PageTitle(fonts_, "Receive", "Share your address to get paid. Share your cargo key to receive encrypted cargo.");
-    theme::BeginCard("recv", ImVec2(0, 160 * scale_));
-    theme::Caption(fonts_, "YOUR Q512 ADDRESS");
-    ImGui::PushFont(fonts_.title);
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(theme::GoldBright, "%s", address_.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopFont();
-    ImGui::Spacing();
-    if (theme::GoldButton("Copy address", ImVec2(160 * scale_, 0))) { ImGui::SetClipboardText(address_.c_str()); Toast("Address copied."); }
-    ImGui::SameLine();
-    ImGui::TextColored(theme::Faint, "To mine to this wallet, paste it into the payout box on the Mining page.");
-    theme::EndCard();
-    ImGui::Dummy(ImVec2(0, 4 * scale_));
-    theme::BeginCard("ckey", ImVec2(0, 290 * scale_));
-    theme::Caption(fonts_, "YOUR CARGO KEY (ML-KEM-1024 PUBLIC KEY)");
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(theme::Muted, "Senders need this key, not just your address, to encrypt cargo that only you can open. It is public, so sharing it is safe.");
-    ImGui::PopTextWrapPos();
-    ImGui::PushFont(fonts_.mono);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Inset);
-    ImGui::BeginChild("##ck", ImVec2(-1, 84 * scale_), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextUnformatted(cargo_key_.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::EndChild();
-    ImGui::PopStyleColor();
-    ImGui::PopFont();
-    if (ImGui::Button("Copy cargo key")) { ImGui::SetClipboardText(cargo_key_.c_str()); Toast("Cargo key copied."); }
-    ImGui::SameLine();
-    if (ImGui::Button("Save as my-cargo-key.txt")) {
-        const std::string path = JoinPath(dir_, "my-cargo-key.txt");
-        const std::string text = cargo_key_ + "\n";
-        if (WriteWholeFile(path, std::vector<std::uint8_t>(text.begin(), text.end()))) Toast("Saved " + path);
-        else Toast("Could not write " + path, true);
-    }
-    ImGui::Spacing();
-    ImGui::TextColored(theme::Faint, "Ownership commitment (what a block or payment pays to):");
-    ImGui::PushFont(fonts_.mono); ImGui::TextColored(theme::Muted, "%s", commitment_hex_.c_str()); ImGui::PopFont();
-    theme::EndCard();
+    const float gap = 4 * scale_;
+    const float addr_h = 150 * scale_;
+    const float cargo_h = 290 * scale_;
+    const float received_h = ImMax(180 * scale_, ImGui::GetContentRegionAvail().y - addr_h - cargo_h - gap * 2);
 
-    ImGui::Dummy(ImVec2(0, 4 * scale_));
-    theme::BeginCard("received", ImVec2(0, 0));
+    theme::BeginCard("received", ImVec2(0, received_h));
     theme::Caption(fonts_, "RECEIVED");
     ImGui::TextColored(theme::Muted, "Payments that arrived at this wallet, including payments you sent to yourself.");
     ImGui::Checkbox("Include mined blocks", &recv_show_mined_);
@@ -810,7 +775,8 @@ void App::DrawReceive()
     else if (received.empty()) {
         ImGui::TextColored(theme::Muted, "Nothing received yet.");
     }
-    else if (ImGui::BeginTable("recvtable", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+    else if (ImGui::BeginTable("recvtable", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Block", ImGuiTableColumnFlags_WidthFixed, 80 * scale_);
         ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 100 * scale_);
         ImGui::TableSetupColumn("Amount", ImGuiTableColumnFlags_WidthFixed, 150 * scale_);
@@ -845,6 +811,51 @@ void App::DrawReceive()
         }
         ImGui::EndTable();
     }
+    theme::EndCard();
+
+    ImGui::Dummy(ImVec2(0, gap));
+    theme::BeginCard("recv", ImVec2(0, addr_h));
+    theme::Caption(fonts_, "YOUR Q512 ADDRESS");
+    ImGui::PushFont(fonts_.title);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(theme::GoldBright, "%s", address_.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
+    theme::ReadOnlyTextContextMenu(address_.c_str(), "##receive_addr_menu");
+    ImGui::Spacing();
+    if (theme::GoldButton("Copy address", ImVec2(160 * scale_, 0))) { ImGui::SetClipboardText(address_.c_str()); Toast("Address copied."); }
+    ImGui::SameLine();
+    ImGui::TextColored(theme::Faint, "To mine to this wallet, paste it into the payout box on the Mining page.");
+    theme::EndCard();
+
+    ImGui::Dummy(ImVec2(0, gap));
+    theme::BeginCard("ckey", ImVec2(0, 0));
+    theme::Caption(fonts_, "YOUR CARGO KEY (ML-KEM-1024 PUBLIC KEY)");
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(theme::Muted, "Senders need this key, not just your address, to encrypt cargo that only you can open. It is public, so sharing it is safe.");
+    ImGui::PopTextWrapPos();
+    ImGui::PushFont(fonts_.mono);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::Inset);
+    ImGui::BeginChild("##ck", ImVec2(-1, 84 * scale_), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextUnformatted(cargo_key_.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopFont();
+    theme::ReadOnlyTextContextMenu(cargo_key_.c_str(), "##cargo_key_menu");
+    if (ImGui::Button("Copy cargo key")) { ImGui::SetClipboardText(cargo_key_.c_str()); Toast("Cargo key copied."); }
+    ImGui::SameLine();
+    if (ImGui::Button("Save as my-cargo-key.txt")) {
+        const std::string path = JoinPath(dir_, "my-cargo-key.txt");
+        const std::string text = cargo_key_ + "\n";
+        if (WriteWholeFile(path, std::vector<std::uint8_t>(text.begin(), text.end()))) Toast("Saved " + path);
+        else Toast("Could not write " + path, true);
+    }
+    ImGui::Spacing();
+    ImGui::TextColored(theme::Faint, "Ownership commitment (what a block or payment pays to):");
+    ImGui::PushFont(fonts_.mono); ImGui::TextColored(theme::Muted, "%s", commitment_hex_.c_str()); ImGui::PopFont();
+    theme::ReadOnlyTextContextMenu(commitment_hex_.c_str(), "##commitment_menu");
     theme::EndCard();
 }
 
@@ -944,7 +955,7 @@ void App::DrawCargo()
     ImGui::Spacing();
     theme::Caption(fonts_, "NOTE");
     ImGui::PushFont(fonts_.mono);
-    if (ImGui::InputTextMultiline("##note", cargo_note_, sizeof cargo_note_, ImVec2(-1, 84 * scale_))) have_prepared_ = false;
+    if (theme::InputTextMultiline("##note", cargo_note_, sizeof cargo_note_, ImVec2(-1, 84 * scale_))) have_prepared_ = false;
     ImGui::PopFont();
     ImGui::Spacing();
     theme::Caption(fonts_, "FILES");
@@ -981,7 +992,7 @@ void App::DrawCargo()
     if (ImGui::RadioButton("The recipient's cargo key", cargo_target_ == 1)) { cargo_target_ = 1; have_prepared_ = false; }
     if (cargo_target_ == 1) {
         ImGui::PushFont(fonts_.mono);
-        if (ImGui::InputTextMultiline("##rk", cargo_key_input_, sizeof cargo_key_input_, ImVec2(-1, 64 * scale_))) have_prepared_ = false;
+        if (theme::InputTextMultiline("##rk", cargo_key_input_, sizeof cargo_key_input_, ImVec2(-1, 64 * scale_))) have_prepared_ = false;
         ImGui::PopFont();
         Bytes key;
         if (cargo_key_input_[0] == 0) ImGui::TextColored(theme::Muted, "Paste the q51k... key the recipient copied from their Receive page.");
@@ -1038,7 +1049,7 @@ void App::DrawMining()
     ImGui::PushFont(fonts_.mono);
     ImGui::SetNextItemWidth(-1);
     ImGui::BeginDisabled(running);
-    ImGui::InputTextWithHint("##payout", "Paste your own q51 address", payout_, sizeof payout_);
+    theme::InputTextWithHint("##payout", "Paste your own q51 address", payout_, sizeof payout_);
     ImGui::EndDisabled();
     ImGui::PopFont();
     Bytes payout;
@@ -1136,7 +1147,7 @@ void App::DrawNetwork()
     theme::Caption(fonts_, "ADD PEER");
     ImGui::SetNextItemWidth(left - 170 * scale_);
     ImGui::PushFont(fonts_.mono);
-    const bool enter = ImGui::InputTextWithHint("##peer", "IP:51212", peer_input_, sizeof peer_input_, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = theme::InputTextWithHint("##peer", "IP:51212", peer_input_, sizeof peer_input_, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::PopFont();
     ImGui::SameLine();
     ImGui::BeginDisabled(peer_input_[0] == 0 || !status_.online);
@@ -1283,6 +1294,15 @@ void App::DrawConsole()
     }
     if (console_scroll_) { ImGui::SetScrollHereY(1.0f); console_scroll_ = false; }
     ImGui::EndChild();
+    if (ImGui::BeginPopupContextItem("##console_out_menu")) {
+        std::string all;
+        for (const auto& line : console_lines_) { all += line; all += '\n'; }
+        ImGui::MenuItem("Paste", "Ctrl+V", false, false);
+        if (ImGui::MenuItem("Copy", "Ctrl+C", false, !all.empty())) ImGui::SetClipboardText(all.c_str());
+        ImGui::MenuItem("Cut", "Ctrl+X", false, false);
+        ImGui::MenuItem("Select all", "Ctrl+A", false, false);
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleColor();
     ImGui::SetNextItemWidth(-110 * scale_);
     auto callback = [](ImGuiInputTextCallbackData* data) -> int {
@@ -1297,7 +1317,7 @@ void App::DrawConsole()
         }
         return 0;
     };
-    bool submit = ImGui::InputTextWithHint("##cin", "getblockchaininfo", console_input_, sizeof console_input_,
+    bool submit = theme::InputTextWithHint("##cin", "getblockchaininfo", console_input_, sizeof console_input_,
                                            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, callback, this);
     if (submit) ImGui::SetKeyboardFocusHere(-1); // keep typing after Enter
     ImGui::PopFont();
@@ -1378,7 +1398,7 @@ void App::DrawModals()
         ImGui::PopTextWrapPos();
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
-        const bool enter = ImGui::InputText("##pw", pw_buf_, sizeof pw_buf_, ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool enter = theme::InputText("##pw", pw_buf_, sizeof pw_buf_, ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::Spacing();
         if (theme::GoldButton("Unlock", ImVec2(200 * scale_, 0)) || enter) {
             std::string password = pw_buf_;
