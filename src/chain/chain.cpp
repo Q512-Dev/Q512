@@ -1165,6 +1165,18 @@ std::size_t ChainState::UndoEntryCount() const noexcept
 
 std::size_t ChainState::BlockIndexCount() const noexcept { return blocks_.size(); }
 
+bool ChainState::GetIndexedBlockHeight(
+    const BlockHash& hash,
+    std::uint64_t& height) const
+{
+    const BlockIndex* index = FindIndex(hash);
+    if (index == nullptr) {
+        return false;
+    }
+    height = index->height;
+    return true;
+}
+
 const BlockIndex* ChainState::FindIndex(const BlockHash& hash) const
 {
     const auto it = blocks_.find(hash);

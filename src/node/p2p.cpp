@@ -439,9 +439,11 @@ struct P2PServer::Peer
 {
     std::atomic<int> fd{-1};
 
-    std::mutex send_mutex;
+    std::timed_mutex send_mutex;
+    int send_timeout_ms{0};
 
     std::string address;
+    std::string local_address;   /* getsockname() of an outbound link */
     std::string source_address;
     bool inbound{false};
 
@@ -469,7 +471,40 @@ struct P2PServer::Peer
     std::vector<TxId> requested_transactions{};
     std::vector<TxId> sent_transaction_inventory{};
     std::vector<BlockHash> announced_blocks{};
+
+    /* Liveness and tip following (peer-thread owned unless atomic). */
+    using Clock = std::chrono::steady_clock;
+    std::atomic<std::int64_t> last_receive_ms{0};
+    Clock::time_point last_poll{};
+    Clock::time_point request_started{};
+    Clock::time_point behind_since{};
+    bool behind_tracking{false};
+    std::uint64_t behind_progress_height{0};
+    std::atomic<std::uint64_t> claimed_height{0};
+    std::atomic<std::uint64_t> verified_height{0};
+    std::atomic<bool> height_verified{false};
+    std::atomic<std::int64_t> confirmed_ms{0};   /* last "nothing past your tip" */
+    BlockHash last_header_hash{};                 /* end of the last headers page */
+    std::uint64_t last_header_height{0};
 };
+
+namespace {
+
+std::int64_t SteadyMilliseconds()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool RequestOutstanding(
+    bool headers_requested,
+    bool inventory_requested,
+    bool expecting_blocks)
+{
+    return headers_requested || inventory_requested || expecting_blocks;
+}
+
+} // namespace
 
 P2PServer::P2PServer(
     NodeDB& db,
@@ -493,6 +528,15 @@ P2PServer::P2PServer(
         transport_limits_.receive_progress_timeout_milliseconds =
             P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS;
     }
+    auto fix = [](int& value, int fallback) { if (value <= 0) value = fallback; };
+    fix(transport_limits_.tip_poll_interval_milliseconds, P2P_TIP_POLL_INTERVAL_MILLISECONDS);
+    fix(transport_limits_.peer_silence_timeout_milliseconds, P2P_PEER_SILENCE_TIMEOUT_MILLISECONDS);
+    fix(transport_limits_.request_stall_timeout_milliseconds, P2P_REQUEST_STALL_TIMEOUT_MILLISECONDS);
+    fix(transport_limits_.send_timeout_milliseconds, P2P_SEND_TIMEOUT_MILLISECONDS);
+    fix(transport_limits_.behind_rotate_milliseconds, P2P_BEHIND_ROTATE_MILLISECONDS);
+    fix(transport_limits_.no_peers_mining_pause_milliseconds, P2P_NO_PEERS_MINING_PAUSE_MILLISECONDS);
+    fix(transport_limits_.behind_mining_grace_milliseconds, P2P_BEHIND_MINING_GRACE_MILLISECONDS);
+    last_peer_seen_ = std::chrono::steady_clock::now();
 }
 
 P2PServer::~P2PServer()
@@ -813,6 +857,15 @@ bool P2PServer::Connect(
 bool P2PServer::Connect(
     const NetworkEndpoint& endpoint)
 {
+    bool newly_connected = false;
+    return Connect(endpoint, newly_connected);
+}
+
+bool P2PServer::Connect(
+    const NetworkEndpoint& endpoint,
+    bool& newly_connected)
+{
+    newly_connected = false;
     {
         std::lock_guard<std::mutex> lock(
             lifecycle_mutex_);
@@ -867,10 +920,17 @@ bool P2PServer::Connect(
             continue;
         }
 
+        if (HasPeerEndpoint(
+                RenderEndpoint(candidate.endpoint))) {
+            CloseSocket(fd);
+            return true;
+        }
+
         if (AddPeer(
                 fd,
                 candidate.endpoint,
                 false)) {
+            newly_connected = true;
             return true;
         }
     }
@@ -892,6 +952,56 @@ bool P2PServer::AddPeer(
     peer->address = RenderEndpoint(endpoint);
     peer->source_address = endpoint.host;
     peer->inbound = inbound;
+    peer->send_timeout_ms = transport_limits_.send_timeout_milliseconds;
+    peer->last_receive_ms = SteadyMilliseconds();
+    peer->last_poll = std::chrono::steady_clock::now();
+    net::SetSendTimeout(fd, peer->send_timeout_ms);
+    net::EnableKeepAlive(fd);
+
+    if (!inbound) {
+        sockaddr_storage local{};
+        socklen_t local_length = sizeof(local);
+        NetworkEndpoint local_endpoint;
+        if (net::GetSockName(
+                fd,
+                reinterpret_cast<sockaddr*>(&local),
+                &local_length) == 0 &&
+            EndpointFromSockaddr(
+                reinterpret_cast<const sockaddr*>(&local),
+                local_length,
+                local_endpoint)) {
+            peer->local_address = RenderEndpoint(local_endpoint);
+        }
+        bool self = false;
+        if (!peer->local_address.empty()) {
+            std::lock_guard<std::mutex> lock(peers_mutex_);
+            for (const auto& current : peers_) {
+                if (current && current->inbound && current->fd >= 0 &&
+                    current->address == peer->local_address) {
+                    ShutdownSocket(current->fd);
+                    self = true;
+                }
+            }
+        }
+        if (self) {
+            {
+                std::lock_guard<std::mutex> lock(persistent_mutex_);
+                self_addresses_.push_back(peer->address);
+            }
+            std::cout << "P2P: " << peer->address
+                      << " is this node itself; not dialling it again\n";
+            int self_fd = fd;
+            CloseSocket(self_fd);
+            peer->fd = -1;
+            return false;
+        }
+    }
+    else if (IsSelfConnection(peer->address)) {
+        int self_fd = fd;
+        CloseSocket(self_fd);
+        peer->fd = -1;
+        return false;
+    }
 
     std::lock_guard<std::mutex> lifecycle_lock(
         lifecycle_mutex_);
@@ -957,7 +1067,10 @@ bool P2PServer::AddPeer(
     }
 
     peers_.push_back(peer);
-    {
+    if (!inbound) {
+        /* Only addresses we dialled are known to be listening. An inbound
+           peer's source port is ephemeral (often NAT-mapped); gossiping it
+           made every node waste 3 s dials on unreachable addresses. */
         std::lock_guard<std::mutex> lock(address_mutex_);
         RememberAddressLocked(endpoint);
     }
@@ -1185,10 +1298,39 @@ bool P2PServer::ReceiveAll(
     return true;
 }
 
+bool P2PServer::IsSelfConnection(
+    const std::string& inbound_endpoint)
+{
+    std::string self_address;
+    {
+        std::lock_guard<std::mutex> lock(peers_mutex_);
+        for (const auto& current : peers_) {
+            if (current && !current->inbound && current->fd >= 0 &&
+                !current->local_address.empty() &&
+                current->local_address == inbound_endpoint) {
+                self_address = current->address;
+                ShutdownSocket(current->fd);
+                break;
+            }
+        }
+    }
+    if (self_address.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(persistent_mutex_);
+        self_addresses_.push_back(self_address);
+    }
+    std::cout << "P2P: " << self_address
+              << " is this node itself; not dialling it again\n";
+    return true;
+}
+
 bool P2PServer::SendMessage(
     const std::shared_ptr<Peer>& peer,
     const std::string& command,
-    const Bytes& payload)
+    const Bytes& payload,
+    bool relay)
 {
     if (!peer ||
         peer->fd < 0 ||
@@ -1213,21 +1355,50 @@ bool P2PServer::SendMessage(
         static_cast<std::uint32_t>(
             payload.size()));
 
-    std::lock_guard<std::mutex> lock(
-        peer->send_mutex);
+    std::unique_lock<std::timed_mutex> lock(
+        peer->send_mutex,
+        std::defer_lock);
 
-    if (!SendAll(
-            peer->fd,
-            header.data(),
-            header.size())) {
+    if (relay) {
+        /* Never let one busy or dead peer hold up a relay to everyone
+           else. A skipped peer catches up through its next tip poll. */
+        if (!lock.try_lock_for(std::chrono::milliseconds(
+                P2P_RELAY_LOCK_TIMEOUT_MILLISECONDS))) {
+            return false;
+        }
+    }
+    else {
+        lock.lock();
+    }
+
+    const int fd = peer->fd;
+    if (fd < 0) {
         return false;
     }
 
-    if (!payload.empty() &&
-        !SendAll(
-            peer->fd,
-            payload.data(),
-            payload.size())) {
+    /* SO_SNDTIMEO bounds every send(). A failed or partial frame leaves the
+       stream unusable, so shut the link down; the peer thread then exits
+       and the connection is re-dialled. */
+    if (!SendAll(
+            fd,
+            header.data(),
+            header.size()) ||
+        (!payload.empty() &&
+         !SendAll(
+             fd,
+             payload.data(),
+             payload.size()))) {
+        bool running = false;
+        {
+            std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
+            running = running_;
+        }
+        if (running && peer->hello_received) {
+            std::cerr << "P2P peer " << peer->address
+                      << ": send of '" << command
+                      << "' failed or timed out; disconnecting\n";
+        }
+        ShutdownSocket(fd);
         return false;
     }
 
@@ -1237,11 +1408,33 @@ bool P2PServer::SendMessage(
 bool P2PServer::ReceiveMessage(
     const std::shared_ptr<Peer>& peer,
     std::string& command,
-    Bytes& payload)
+    Bytes& payload,
+    int idle_timeout_milliseconds,
+    bool& idle)
 {
+    idle = false;
     if (!peer || peer->fd < 0) return false;
     const int fd = peer->fd;
     const bool awaiting_hello = !peer->hello_received;
+
+    if (!awaiting_hello && idle_timeout_milliseconds > 0) {
+        /* Wait for the next message in slices so the peer thread can run
+           its tip poll and notice a dead link. The old code blocked here
+           forever, so a silently dropped connection was never detected. */
+        pollfd descriptor{};
+        descriptor.fd = fd;
+        descriptor.events = POLLIN;
+        int ready = -1;
+        do {
+            ready = net::Poll(&descriptor, 1, idle_timeout_milliseconds);
+        } while (ready < 0 && errno == EINTR);
+        if (ready < 0) return false;
+        if (ready == 0) {
+            idle = true;
+            return false;
+        }
+        if ((descriptor.revents & (POLLERR | POLLNVAL)) != 0) return false;
+    }
     const auto handshake_deadline = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(transport_limits_.handshake_timeout_milliseconds);
     const auto* absolute_deadline = awaiting_hello ? &handshake_deadline : nullptr;
@@ -1251,7 +1444,10 @@ bool P2PServer::ReceiveMessage(
             fd,
             header.data(),
             header.size(),
-            awaiting_hello ? transport_limits_.handshake_timeout_milliseconds : -1,
+            awaiting_hello ? transport_limits_.handshake_timeout_milliseconds
+                           : (idle_timeout_milliseconds > 0
+                                  ? transport_limits_.receive_progress_timeout_milliseconds
+                                  : -1),
             transport_limits_.receive_progress_timeout_milliseconds,
             absolute_deadline)) {
         return false;
@@ -1292,6 +1488,7 @@ bool P2PServer::ReceiveMessage(
         return false;
     }
 
+    peer->last_receive_ms = SteadyMilliseconds();
     return true;
 }
 
@@ -1328,11 +1525,14 @@ bool P2PServer::SendBlock(
     }
 
     const BlockHash hash = BlockHashOf(block);
-    if (std::find(
-            peer->announced_blocks.begin(),
-            peer->announced_blocks.end(),
-            hash) != peer->announced_blocks.end()) {
-        return true;
+    {
+        std::lock_guard<std::mutex> lock(peer->relay_mutex);
+        if (std::find(
+                peer->announced_blocks.begin(),
+                peer->announced_blocks.end(),
+                hash) != peer->announced_blocks.end()) {
+            return true;
+        }
     }
 
     const Bytes payload =
@@ -1346,10 +1546,12 @@ bool P2PServer::SendBlock(
     if (!SendMessage(
             peer,
             "block",
-            payload)) {
+            payload,
+            true)) {
         return false;
     }
 
+    std::lock_guard<std::mutex> lock(peer->relay_mutex);
     RememberBlockHash(peer->announced_blocks, hash);
     return true;
 }
@@ -1388,6 +1590,8 @@ bool P2PServer::RequestInventory(
 
     peer->inventory_requested = true;
     peer->inventory_request = request;
+    peer->request_started = std::chrono::steady_clock::now();
+    peer->last_poll = peer->request_started;
 
     if (!SendMessage(
             peer,
@@ -1439,6 +1643,7 @@ bool P2PServer::RequestNextBlockBatch(
         }
 
         peer->expected_blocks = requested;
+        peer->request_started = std::chrono::steady_clock::now();
 
         if (!SendMessage(
                 peer,
@@ -1478,6 +1683,9 @@ bool P2PServer::RequestNextBlockBatch(
         UpdateNoProgressCounter(
             true,
             peer->no_progress_rounds);
+        /* Download finished: poll again right away so the peer can confirm
+           there is nothing newer (that is what flips us to synced). */
+        peer->last_poll = std::chrono::steady_clock::time_point{};
         return true;
     }
 
@@ -1641,7 +1849,7 @@ bool P2PServer::SendTransactionInventory(
 
     Bytes payload;
     if (!SerializeTransactionInventory({txid}, payload) ||
-        !SendMessage(peer, "txinv", payload)) {
+        !SendMessage(peer, "txinv", payload, true)) {
         return false;
     }
     return true;
@@ -1718,6 +1926,12 @@ bool P2PServer::HandleMessage(
         }
 
         peer->hello_received = true;
+        peer->claimed_height = height;
+        if (tip == local_tip) {
+            peer->verified_height = height;
+            peer->height_verified = true;
+            peer->confirmed_ms = SteadyMilliseconds();
+        }
 
         if (!peer->hello_sent) {
 
@@ -1762,14 +1976,22 @@ bool P2PServer::HandleMessage(
             return false;
         }
         peer->headers_requested = false;
-        BlockHash expected_prev{};
+        std::uint64_t base_height = 0;
+        bool base_known = false;
+        std::uint64_t local_height = 0;
         {
             std::lock_guard<std::mutex> lock(chain_mutex_);
+            local_height = chain_.Height();
             if (!headers.empty()) {
-                if (!chain_.HasBlock(headers.front().previous_block) &&
-                    headers.front().previous_block != BlockHash{}) {
-                    // Keep downloading from a locator if we cannot connect
-                    // this first header yet.
+                if (chain_.GetIndexedBlockHeight(
+                        headers.front().previous_block, base_height)) {
+                    base_known = true;
+                }
+                else if (peer->last_header_hash != BlockHash{} &&
+                         headers.front().previous_block ==
+                             peer->last_header_hash) {
+                    base_height = peer->last_header_height;
+                    base_known = true;
                 }
             }
         }
@@ -1784,6 +2006,27 @@ bool P2PServer::HandleMessage(
                 return false;
             }
             new_hashes.push_back(HashOfHeader(header));
+        }
+        if (headers.empty() && !has_more) {
+            /* The peer has nothing past our locator: it is at or below our
+               tip. That is the "we are synced with this peer" signal. */
+            const std::uint64_t claimed = peer->verified_height.load();
+            if (!peer->height_verified || claimed > local_height) {
+                peer->verified_height = local_height;
+            }
+            peer->height_verified = true;
+            peer->confirmed_ms = SteadyMilliseconds();
+        }
+        else if (base_known) {
+            /* Every header passed PoW and links to a block we know. */
+            const std::uint64_t tip_height = base_height + headers.size();
+            peer->last_header_hash = new_hashes.back();
+            peer->last_header_height = tip_height;
+            if (!peer->height_verified ||
+                tip_height > peer->verified_height.load()) {
+                peer->verified_height = tip_height;
+            }
+            peer->height_verified = true;
         }
         peer->pending_inventory.insert(
             peer->pending_inventory.end(), new_hashes.begin(), new_hashes.end());
@@ -2039,6 +2282,7 @@ bool P2PServer::HandleMessage(
             }
 
             BlockProcessingResult result;
+            bool became_tip = false;
 
             {
                 std::lock_guard<std::mutex> lock(
@@ -2049,12 +2293,15 @@ bool P2PServer::HandleMessage(
                 }
 
                 result = handler_(blocks[i]);
+                became_tip = chain_.Tip() == BlockHashOf(blocks[i]);
             }
 
             if (result ==
                 BlockProcessingResult::Accepted) {
                 peer->pending_inventory_made_progress = true;
-                if (chain_.Tip() == BlockHashOf(blocks[i])) {
+                peer->request_started = std::chrono::steady_clock::now();
+                NotePeerHeight(peer, BlockHashOf(blocks[i]));
+                if (became_tip) {
                     BroadcastBlockExcept(
                         blocks[i],
                         peer);
@@ -2064,6 +2311,17 @@ bool P2PServer::HandleMessage(
             else if (result ==
                      BlockProcessingResult::UnknownParent) {
                 StoreOrphan(blocks[i]);
+                /* This batch cannot connect. The old code returned with
+                   expected_blocks still set, which made every later
+                   RequestHeaders/RequestInventory/RequestNextBlockBatch
+                   refuse: the peer stayed connected but never synced
+                   again. Drop the batch and restart from a fresh locator. */
+                peer->expected_blocks.clear();
+                peer->pending_inventory.clear();
+                peer->pending_inventory_offset = 0;
+                peer->pending_inventory_has_more = false;
+                peer->pending_inventory_made_progress = false;
+                peer->last_header_hash = BlockHash{};
                 if (!peer->headers_requested &&
                     !peer->inventory_requested) {
                     if (!RequestHeaders(peer, BlockHash{})) {
@@ -2109,6 +2367,7 @@ bool P2PServer::HandleMessage(
         }
 
         BlockProcessingResult result;
+        bool became_tip = false;
 
         {
             std::lock_guard<std::mutex> lock(
@@ -2119,11 +2378,19 @@ bool P2PServer::HandleMessage(
             }
 
             result = handler_(block);
+            became_tip = chain_.Tip() == BlockHashOf(block);
+        }
+
+        if (result ==
+            BlockProcessingResult::Accepted ||
+            result ==
+            BlockProcessingResult::AlreadyKnown) {
+            NotePeerHeight(peer, BlockHashOf(block));
         }
 
         if (result ==
             BlockProcessingResult::Accepted) {
-            if (chain_.Tip() == BlockHashOf(block)) {
+            if (became_tip) {
                 BroadcastBlockExcept(
                     block,
                     peer);
@@ -2172,11 +2439,28 @@ void P2PServer::PeerLoop(
 
         std::string command;
         Bytes payload;
+        bool idle = false;
 
         if (!ReceiveMessage(
                 peer,
                 command,
-                payload)) {
+                payload,
+                1000,
+                idle)) {
+            if (idle && PeerHousekeeping(peer)) {
+                continue;
+            }
+            if (!idle && !peer->inbound && peer->hello_received) {
+                bool running = false;
+                {
+                    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+                    running = running_;
+                }
+                if (running) {
+                    std::cout << "P2P peer " << peer->address
+                              << ": connection lost; it will be re-dialled\n";
+                }
+            }
             break;
         }
 
@@ -2184,6 +2468,11 @@ void P2PServer::PeerLoop(
                 peer,
                 command,
                 payload)) {
+            break;
+        }
+
+        /* A busy link (e.g. a chatty peer) still needs the checks. */
+        if (!PeerHousekeeping(peer)) {
             break;
         }
     }
@@ -2239,12 +2528,20 @@ void P2PServer::BroadcastTransactionExcept(
     }
     const TxId txid = TransactionId(transaction);
 
-    std::lock_guard<std::mutex> lock(peers_mutex_);
-    for (const auto& peer : peers_) {
-        if (!peer || peer == excluded_peer || peer->fd < 0 ||
-            !peer->hello_received) {
-            continue;
+    std::vector<std::shared_ptr<Peer>> targets;
+    {
+        std::lock_guard<std::mutex> lock(peers_mutex_);
+        for (const auto& peer : peers_) {
+            if (!peer || peer == excluded_peer || peer->fd < 0 ||
+                !peer->hello_received) {
+                continue;
+            }
+            targets.push_back(peer);
         }
+    }
+    /* Send outside peers_mutex_: a blocked send must never freeze the peer
+       table (RPC getpeerinfo, accept, broadcast all need it). */
+    for (const auto& peer : targets) {
         SendTransactionInventory(peer, txid);
     }
 }
@@ -2356,6 +2653,8 @@ bool P2PServer::RequestHeaders(
         return false;
     }
     peer->headers_requested = true;
+    peer->request_started = std::chrono::steady_clock::now();
+    peer->last_poll = peer->request_started;
     if (!SendMessage(peer, "getheaders", payload)) {
         peer->headers_requested = false;
         return false;
@@ -2457,15 +2756,17 @@ void P2PServer::ProcessOrphans(const BlockHash& parent)
     }
     for (const auto& block : retry) {
         BlockProcessingResult result;
+        bool became_tip = false;
         {
             std::lock_guard<std::mutex> lock(chain_mutex_);
             if (!handler_) {
                 return;
             }
             result = handler_(block);
+            became_tip = chain_.Tip() == BlockHashOf(block);
         }
         if (result == BlockProcessingResult::Accepted) {
-            if (chain_.Tip() == BlockHashOf(block)) {
+            if (became_tip) {
                 BroadcastBlock(block);
             }
             ProcessOrphans(BlockHashOf(block));
@@ -2474,6 +2775,379 @@ void P2PServer::ProcessOrphans(const BlockHash& parent)
             StoreOrphan(block);
         }
     }
+}
+
+void P2PServer::NotePeerHeight(
+    const std::shared_ptr<Peer>& peer,
+    const BlockHash& hash)
+{
+    std::uint64_t height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (!chain_.GetIndexedBlockHeight(hash, height)) {
+            return;
+        }
+    }
+    if (!peer->height_verified || height > peer->verified_height.load()) {
+        peer->verified_height = height;
+    }
+    peer->height_verified = true;
+}
+
+bool P2PServer::PeerHousekeeping(
+    const std::shared_ptr<Peer>& peer)
+{
+    if (!peer || peer->fd < 0) {
+        return false;
+    }
+    if (!peer->hello_received) {
+        return true;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    const auto since = [&](std::chrono::steady_clock::time_point then) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            now - then).count();
+    };
+
+    const std::int64_t silent_ms =
+        SteadyMilliseconds() - peer->last_receive_ms.load();
+    if (silent_ms > transport_limits_.peer_silence_timeout_milliseconds) {
+        std::cout << "P2P peer " << peer->address << ": nothing received for "
+                  << silent_ms / 1000
+                  << " s despite tip polls; link is dead, disconnecting\n";
+        return false;
+    }
+
+    const bool outstanding = RequestOutstanding(
+        peer->headers_requested,
+        peer->inventory_requested,
+        !peer->expected_blocks.empty());
+
+    /* A tip poll (getheaders) is tiny and answered at once; block
+       downloads may legitimately take longer on a slow link. */
+    const bool only_headers = peer->headers_requested &&
+        !peer->inventory_requested && peer->expected_blocks.empty();
+    const std::int64_t stall_limit = only_headers
+        ? std::min<std::int64_t>(
+              transport_limits_.request_stall_timeout_milliseconds,
+              std::max<std::int64_t>(
+                  1000, transport_limits_.tip_poll_interval_milliseconds * 2 / 3))
+        : transport_limits_.request_stall_timeout_milliseconds;
+
+    if (outstanding &&
+        since(peer->request_started) > stall_limit) {
+        std::cout << "P2P peer " << peer->address
+                  << ": sync request unanswered for "
+                  << since(peer->request_started) / 1000
+                  << " s; disconnecting (stalled peer)\n";
+        return false;
+    }
+
+    if (peer->height_verified) {
+        std::uint64_t local_height = 0;
+        {
+            std::lock_guard<std::mutex> lock(chain_mutex_);
+            local_height = chain_.Height();
+        }
+        const std::uint64_t peer_height = peer->verified_height.load();
+        if (peer_height > local_height) {
+            if (!peer->behind_tracking ||
+                local_height > peer->behind_progress_height) {
+                peer->behind_tracking = true;
+                peer->behind_since = now;
+                peer->behind_progress_height = local_height;
+            }
+            else if (since(peer->behind_since) >
+                     transport_limits_.behind_rotate_milliseconds) {
+                std::cout << "P2P peer " << peer->address
+                          << ": has height " << peer_height
+                          << " but we stayed at " << local_height << " for "
+                          << since(peer->behind_since) / 1000
+                          << " s; dropping it so the link is rebuilt\n";
+                return false;
+            }
+        }
+        else {
+            peer->behind_tracking = false;
+        }
+    }
+
+    if (!outstanding &&
+        !peer->pending_inventory.empty() &&
+        peer->pending_inventory_offset < peer->pending_inventory.size()) {
+        /* Leftover inventory with nothing in flight: keep downloading. */
+        return RequestNextBlockBatch(peer) || peer->fd >= 0;
+    }
+
+    if (!outstanding &&
+        since(peer->last_poll) >=
+            transport_limits_.tip_poll_interval_milliseconds) {
+        /* Tip poll: "anything past my tip?" v1.0.0 peers answer this, so it
+           both follows the tip when a relay was missed and proves the link
+           is alive. */
+        peer->pending_inventory.clear();
+        peer->pending_inventory_offset = 0;
+        peer->pending_inventory_has_more = false;
+        peer->last_header_hash = BlockHash{};
+        if (!RequestHeaders(peer, BlockHash{})) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+std::vector<P2PPeerInfo> P2PServer::GetPeerInfo() const
+{
+    std::vector<P2PPeerInfo> result;
+    const std::int64_t now_ms = SteadyMilliseconds();
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    for (const auto& peer : peers_) {
+        if (!peer || peer->fd < 0) {
+            continue;
+        }
+        P2PPeerInfo info;
+        info.address = peer->address;
+        info.inbound = peer->inbound;
+        info.handshaken = peer->hello_received;
+        info.claimed_height = peer->claimed_height;
+        info.verified_height = peer->height_verified ? peer->verified_height.load() : 0;
+        info.last_receive_seconds = (now_ms - peer->last_receive_ms.load()) / 1000;
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
+P2PSyncStatus P2PServer::GetSyncStatus()
+{
+    P2PSyncStatus status;
+    bool recent_confirm = false;
+    const std::int64_t now_ms = SteadyMilliseconds();
+    /* A live link re-confirms every tip-poll interval plus a round trip. */
+    const std::int64_t poll_ms = transport_limits_.tip_poll_interval_milliseconds;
+    const std::int64_t confirm_window =
+        poll_ms + std::min<std::int64_t>(10'000, poll_ms / 2);
+    std::int64_t newest_confirm = 0;
+    {
+        std::lock_guard<std::mutex> lock(peers_mutex_);
+        for (const auto& peer : peers_) {
+            if (!peer || peer->fd < 0 || !peer->hello_received) {
+                continue;
+            }
+            ++status.peers;
+            if (peer->height_verified) {
+                const std::uint64_t height = peer->verified_height.load();
+                if (!status.have_peer_height || height > status.best_peer_height) {
+                    status.best_peer_height = height;
+                }
+                status.have_peer_height = true;
+            }
+            const std::int64_t confirmed = peer->confirmed_ms.load();
+            if (confirmed != 0 && now_ms - confirmed <= confirm_window) {
+                recent_confirm = true;
+            }
+            newest_confirm = std::max(newest_confirm, confirmed);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        status.local_height = chain_.Height();
+    }
+    if (status.have_peer_height && status.best_peer_height > status.local_height) {
+        status.behind = status.best_peer_height - status.local_height;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lock(sync_mutex_);
+    if (newest_confirm != 0) {
+        last_confirm_ms_ = std::max(last_confirm_ms_, newest_confirm);
+    }
+    if (status.peers > 0) {
+        ever_had_peer_ = true;
+        last_peer_seen_ = now;
+    }
+    if (status.behind > 0) {
+        if (!behind_tracking_) {
+            behind_tracking_ = true;
+            behind_since_ = now;
+        }
+    }
+    else {
+        behind_tracking_ = false;
+    }
+    const auto behind_ms = behind_tracking_
+        ? std::chrono::duration_cast<std::chrono::milliseconds>(now - behind_since_).count()
+        : 0;
+    const auto no_peer_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_peer_seen_).count();
+
+    status.synced = status.peers > 0 && status.behind == 0 &&
+        status.have_peer_height && recent_confirm;
+
+    std::string reason;
+    bool ready = true;
+    if (status.behind >= 2 ||
+        (status.behind == 1 &&
+         behind_ms > transport_limits_.behind_mining_grace_milliseconds)) {
+        ready = false;
+        reason = "node is " + std::to_string(status.behind) +
+            " block(s) behind the network (local " +
+            std::to_string(status.local_height) + ", best peer " +
+            std::to_string(status.best_peer_height) + ")";
+    }
+    else if (expect_peers_ && status.peers == 0) {
+        if (!ever_had_peer_) {
+            ready = false;
+            reason = "waiting for a first peer connection";
+        }
+        else if (no_peer_ms > transport_limits_.no_peers_mining_pause_milliseconds ||
+                 last_confirm_ms_ == 0 ||
+                 now_ms - last_confirm_ms_ > confirm_window) {
+            /* Brief gaps (a peer reconnecting right after confirming our tip)
+               are tolerated; anything longer, or losing the last peer after
+               it went quiet, pauses mining. */
+            ready = false;
+            reason = "no peers connected (last tip confirmation " +
+                (last_confirm_ms_ == 0 ? std::string("never")
+                                       : std::to_string((now_ms - last_confirm_ms_) / 1000) + " s ago") +
+                ")";
+        }
+    }
+    else if (expect_peers_ && !status.have_peer_height) {
+        ready = false;
+        reason = "checking peers for a newer tip";
+    }
+    else if (expect_peers_ && newest_confirm != 0 && !recent_confirm) {
+        /* Peers look connected but none has answered a tip poll lately:
+           the link is probably dead. Do not mine blind. */
+        ready = false;
+        reason = "no peer has confirmed our tip for " +
+            std::to_string((now_ms - newest_confirm) / 1000) + " s";
+    }
+    status.mining_ready = ready;
+
+    if (!status.synced && reason.empty()) {
+        if (status.peers == 0) reason = "no peers connected";
+        else if (status.behind > 0) reason = "downloading " + std::to_string(status.behind) + " block(s)";
+        else reason = "confirming tip with peers";
+    }
+    status.reason = reason;
+
+    if (ready != last_mining_ready_) {
+        if (ready) {
+            std::cout << "mining gate: OPEN, node synced at height "
+                      << status.local_height << " with " << status.peers
+                      << " peer(s); mining may resume\n";
+        }
+        else {
+            std::cout << "mining gate: CLOSED, " << reason
+                      << "; getblocktemplate refuses until caught up\n";
+        }
+        last_mining_ready_ = ready;
+    }
+    last_gate_reason_ = reason;
+    return status;
+}
+
+void P2PServer::SetExpectPeers(bool expect)
+{
+    std::lock_guard<std::mutex> lock(sync_mutex_);
+    expect_peers_ = expect;
+}
+
+void P2PServer::AddPersistentPeer(const NetworkEndpoint& endpoint)
+{
+    if (endpoint.host.empty() || endpoint.port == 0) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(persistent_mutex_);
+        for (const auto& known : persistent_peers_) {
+            if (known == endpoint) {
+                return;
+            }
+        }
+        persistent_peers_.push_back(endpoint);
+    }
+    RememberAddress(endpoint);
+}
+
+std::vector<NetworkEndpoint> P2PServer::GetPersistentPeers() const
+{
+    std::lock_guard<std::mutex> lock(persistent_mutex_);
+    return persistent_peers_;
+}
+
+std::size_t P2PServer::MaintainConnections()
+{
+    constexpr std::size_t MAX_GOSSIP_DIALS_PER_ROUND = 4;
+    constexpr auto GOSSIP_BACKOFF = std::chrono::minutes(15);
+
+    std::vector<NetworkEndpoint> persistent;
+    std::vector<std::string> self;
+    {
+        std::lock_guard<std::mutex> lock(persistent_mutex_);
+        persistent = persistent_peers_;
+        self = self_addresses_;
+    }
+    const auto is_self = [&](const NetworkEndpoint& endpoint) {
+        return std::find(self.begin(), self.end(), RenderEndpoint(endpoint)) != self.end();
+    };
+
+    std::size_t made = 0;
+    for (const auto& endpoint : persistent) {
+        if (is_self(endpoint)) {
+            continue;
+        }
+        bool newly = false;
+        if (Connect(endpoint, newly) && newly) {
+            std::cout << "connected to " << RenderEndpoint(endpoint) << '\n';
+            ++made;
+        }
+    }
+
+    if (GetOutboundPeerCount() >= transport_limits_.max_outbound_peers) {
+        return made;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    std::size_t dials = 0;
+    for (const auto& endpoint : GetKnownAddresses()) {
+        if (dials >= MAX_GOSSIP_DIALS_PER_ROUND ||
+            GetOutboundPeerCount() >= transport_limits_.max_outbound_peers) {
+            break;
+        }
+        if (is_self(endpoint) ||
+            std::find(persistent.begin(), persistent.end(), endpoint) != persistent.end() ||
+            HasPeerEndpoint(RenderEndpoint(endpoint))) {
+            continue;
+        }
+        const std::string key = RenderEndpoint(endpoint);
+        {
+            std::lock_guard<std::mutex> lock(persistent_mutex_);
+            const auto found = dial_backoff_.find(key);
+            if (found != dial_backoff_.end() && now < found->second) {
+                continue;
+            }
+        }
+        ++dials;
+        bool newly = false;
+        if (Connect(endpoint, newly)) {
+            if (newly) {
+                std::cout << "connected to " << key << " (addr gossip)\n";
+                ++made;
+            }
+        }
+        else {
+            std::lock_guard<std::mutex> lock(persistent_mutex_);
+            if (dial_backoff_.size() > 4 * P2P_MAX_KNOWN_ADDRESSES) {
+                dial_backoff_.clear();
+            }
+            dial_backoff_[key] = now + GOSSIP_BACKOFF;
+        }
+    }
+    return made;
 }
 
 } // namespace q512

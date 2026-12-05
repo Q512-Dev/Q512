@@ -30,6 +30,27 @@ inline constexpr std::size_t P2P_MAX_ADDR_PER_MESSAGE = 32;
 inline constexpr std::size_t P2P_MAX_KNOWN_ADDRESSES = 1024;
 inline constexpr int P2P_HANDSHAKE_TIMEOUT_MILLISECONDS = 15'000;
 inline constexpr int P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS = 30'000;
+/* Tip following / liveness. Every handshaken peer is asked for headers past
+   our tip when the link has been quiet this long; v1.0.0 peers answer
+   getheaders, so this doubles as a keepalive that old nodes understand. */
+inline constexpr int P2P_TIP_POLL_INTERVAL_MILLISECONDS = 30'000;
+/* No message at all from a peer for this long (despite our polls) means the
+   path is dead (NAT mapping dropped, sleep/resume, half-open TCP). */
+inline constexpr int P2P_PEER_SILENCE_TIMEOUT_MILLISECONDS = 95'000;
+/* An outstanding getheaders/getblocks/getdata unanswered this long. */
+inline constexpr int P2P_REQUEST_STALL_TIMEOUT_MILLISECONDS = 60'000;
+/* A single send that cannot drain this long drops the peer. */
+inline constexpr int P2P_SEND_TIMEOUT_MILLISECONDS = 20'000;
+/* Relays never wait longer than this for a busy peer's send lock. */
+inline constexpr int P2P_RELAY_LOCK_TIMEOUT_MILLISECONDS = 2'000;
+/* A peer that keeps proving a higher verified height while we fail to
+   advance is dropped after this long so another peer can serve us. */
+inline constexpr int P2P_BEHIND_ROTATE_MILLISECONDS = 180'000;
+/* Mining gate: zero peers for this long (when peers are configured). */
+inline constexpr int P2P_NO_PEERS_MINING_PAUSE_MILLISECONDS = 60'000;
+/* Mining gate: one block behind the best peer is tolerated this long
+   (a relayed block is normally fetched within a second). */
+inline constexpr int P2P_BEHIND_MINING_GRACE_MILLISECONDS = 15'000;
 
 struct P2PTransportLimits
 {
@@ -39,6 +60,36 @@ struct P2PTransportLimits
     std::size_t max_inbound_per_source{P2P_MAX_INBOUND_PER_SOURCE};
     int handshake_timeout_milliseconds{P2P_HANDSHAKE_TIMEOUT_MILLISECONDS};
     int receive_progress_timeout_milliseconds{P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS};
+    int tip_poll_interval_milliseconds{P2P_TIP_POLL_INTERVAL_MILLISECONDS};
+    int peer_silence_timeout_milliseconds{P2P_PEER_SILENCE_TIMEOUT_MILLISECONDS};
+    int request_stall_timeout_milliseconds{P2P_REQUEST_STALL_TIMEOUT_MILLISECONDS};
+    int send_timeout_milliseconds{P2P_SEND_TIMEOUT_MILLISECONDS};
+    int behind_rotate_milliseconds{P2P_BEHIND_ROTATE_MILLISECONDS};
+    int no_peers_mining_pause_milliseconds{P2P_NO_PEERS_MINING_PAUSE_MILLISECONDS};
+    int behind_mining_grace_milliseconds{P2P_BEHIND_MINING_GRACE_MILLISECONDS};
+};
+
+/* Network-side view of whether this node is following the best chain. */
+struct P2PSyncStatus
+{
+    std::size_t peers{0};               /* handshaken, live connections */
+    std::uint64_t local_height{0};
+    std::uint64_t best_peer_height{0};  /* highest PoW-verified peer height */
+    bool have_peer_height{false};
+    std::uint64_t behind{0};            /* best_peer_height - local_height */
+    bool synced{false};                 /* peers > 0, not behind, confirmed recently */
+    bool mining_ready{true};
+    std::string reason{};               /* why not synced / not mining-ready */
+};
+
+struct P2PPeerInfo
+{
+    std::string address{};
+    bool inbound{false};
+    bool handshaken{false};
+    std::uint64_t claimed_height{0};    /* from the peer's hello */
+    std::uint64_t verified_height{0};   /* from PoW-checked headers/blocks */
+    std::int64_t last_receive_seconds{0};
 };
 
 class P2PServer
@@ -84,6 +135,31 @@ public:
         const Transaction& transaction);
 
     std::vector<std::string> GetPeerAddresses() const;
+
+    std::vector<P2PPeerInfo> GetPeerInfo() const;
+
+    /* Current sync / mining-gate state. Takes peer then chain locks in turn,
+       never both at once. Logs transitions of the mining gate. */
+    P2PSyncStatus GetSyncStatus();
+
+    /* Peers that are always re-dialled when not connected (addnode, seeds,
+       RPC addnode). */
+    void AddPersistentPeer(const NetworkEndpoint& endpoint);
+    std::vector<NetworkEndpoint> GetPersistentPeers() const;
+
+    /* When true (peers configured), losing every peer pauses mining. */
+    void SetExpectPeers(bool expect);
+
+    /* One reconnection round: re-dial persistent peers that are not
+       connected, then fill free outbound slots from gossip with back-off.
+       Returns the number of new connections. Logs only real new links. */
+    std::size_t MaintainConnections();
+
+    /* Connect, reporting whether a new link was made (false when the peer
+       was already connected). */
+    bool Connect(
+        const NetworkEndpoint& endpoint,
+        bool& newly_connected);
 
     /* Addr-gossip book: remember a peer so outbound slots can be filled. */
     void RememberAddress(const NetworkEndpoint& endpoint);
@@ -185,12 +261,28 @@ private:
     bool SendMessage(
         const std::shared_ptr<Peer>& peer,
         const std::string& command,
-        const Bytes& payload);
+        const Bytes& payload,
+        bool relay = false);
 
+    /* Returns false on error/close. idle is set when no message started
+       within idle_timeout_milliseconds (only after the handshake). */
     bool ReceiveMessage(
         const std::shared_ptr<Peer>& peer,
         std::string& command,
-        Bytes& payload);
+        Bytes& payload,
+        int idle_timeout_milliseconds,
+        bool& idle);
+
+    /* Periodic tip poll, stall and dead-link detection. false = drop peer. */
+    bool PeerHousekeeping(
+        const std::shared_ptr<Peer>& peer);
+
+    void NotePeerHeight(
+        const std::shared_ptr<Peer>& peer,
+        const BlockHash& hash);
+
+    bool IsSelfConnection(
+        const std::string& inbound_endpoint);
 
     bool SendAll(
         int fd,
@@ -233,6 +325,23 @@ private:
 
     mutable std::mutex address_mutex_;
     std::vector<NetworkEndpoint> known_addresses_{};
+
+    mutable std::mutex persistent_mutex_;
+    std::vector<NetworkEndpoint> persistent_peers_{};
+    std::map<std::string, std::chrono::steady_clock::time_point> dial_backoff_{};
+    std::vector<std::string> self_addresses_{};
+
+    mutable std::mutex sync_mutex_;
+    bool expect_peers_{false};
+    bool ever_had_peer_{false};
+    bool ever_confirmed_{false};
+    std::chrono::steady_clock::time_point last_peer_seen_{};
+    std::chrono::steady_clock::time_point behind_since_{};
+    bool behind_tracking_{false};
+    bool last_mining_ready_{true};
+    bool mining_gate_logged_{false};
+    std::string last_gate_reason_{};
+    std::int64_t last_confirm_ms_{0};
 
     mutable std::mutex orphan_mutex_;
     std::map<BlockHash, Block> orphans_{};

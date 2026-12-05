@@ -309,6 +309,17 @@ void StatusPoller::PollOnce()
     next.genesis = JsonField(response, "genesis");
     next.tiptime = ToU64(JsonField(response, "tiptime"));
     next.bits = static_cast<std::uint32_t>(ToU64(JsonField(response, "bits")));
+    {
+        const std::string synced = JsonField(response, "synced");
+        if (synced == "true" || synced == "false") {
+            next.sync_known = true;
+            next.synced = synced == "true";
+            next.mining_ready = JsonField(response, "miningready") != "false";
+            next.peer_height = ToU64(JsonField(response, "peerheight"));
+            next.behind = ToU64(JsonField(response, "behind"));
+            next.sync_status = JsonField(response, "syncstatus");
+        }
+    }
     if (rpc.Call("{\"method\":\"getpeerinfo\"}", response)) {
         std::size_t at = 0;
         while ((at = response.find("\"addr\":\"", at)) != std::string::npos) {

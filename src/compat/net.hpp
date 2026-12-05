@@ -264,6 +264,43 @@ inline int Accept(int fd, sockaddr* address, socklen_t* length) noexcept
 #endif
 }
 
+inline int GetSockName(int fd, sockaddr* address, socklen_t* length) noexcept
+{
+#ifdef _WIN32
+    int native_length = static_cast<int>(*length);
+    if (::getsockname(ToSocket(fd), address, &native_length) != 0) {
+        SetErrnoFromSocket();
+        return -1;
+    }
+    *length = static_cast<socklen_t>(native_length);
+    return 0;
+#else
+    return ::getsockname(fd, address, length);
+#endif
+}
+
+// Send timeout only (SO_SNDTIMEO): a blocked send() gives up after this.
+inline bool SetSendTimeout(int fd, int timeout_milliseconds) noexcept
+{
+#ifdef _WIN32
+    const DWORD timeout = static_cast<DWORD>(timeout_milliseconds);
+    return SetSockOpt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+#else
+    timeval timeout{};
+    timeout.tv_sec = timeout_milliseconds / 1000;
+    timeout.tv_usec = (timeout_milliseconds % 1000) * 1000;
+    return ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+#endif
+}
+
+// TCP keepalive so the OS also notices a dead path (belt and braces next
+// to the application-level tip poll, which is what actually detects it).
+inline void EnableKeepAlive(int fd) noexcept
+{
+    const int on = 1;
+    SetSockOpt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+}
+
 inline ssize_t Send(int fd, const void* data, std::size_t size, int flags) noexcept
 {
 #ifdef _WIN32

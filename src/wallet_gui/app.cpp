@@ -350,6 +350,21 @@ std::string App::SyncText(float& progress, bool& synced) const
     progress = 0; synced = false;
     if (!status_.online) return const_cast<ChildProcess&>(node_).Running() ? "Node starting" : "Node offline";
     const std::int64_t age = status_.tiptime ? UnixNow() - static_cast<std::int64_t>(status_.tiptime) : 0;
+    if (status_.sync_known) {
+        // v1.0.1 node: SYNCED only when a live peer has confirmed it has
+        // nothing past our tip. (The old rule, tip younger than 20 minutes,
+        // stayed green while the node sat on a dead connection.)
+        if (status_.synced) { progress = 1; synced = true; return "Synced"; }
+        if (status_.peers == 0) return status_.height == 0 ? "At genesis, no peers yet" : "Waiting for peers (tip " + Ago(age) + " old)";
+        if (status_.behind > 0) {
+            const double have = static_cast<double>(status_.height);
+            progress = static_cast<float>(have / static_cast<double>(status_.peer_height ? status_.peer_height : 1));
+            return "Behind by " + std::to_string(status_.behind) + " block" + (status_.behind == 1 ? "" : "s") +
+                   " (network at " + std::to_string(status_.peer_height) + ")";
+        }
+        progress = 1;
+        return "Checking tip with peers";
+    }
     if (status_.height == 0) { progress = 1; synced = status_.peers > 0; return status_.peers ? "At genesis, waiting for block 1" : "At genesis, no peers yet"; }
     if (age < 20 * 60) { progress = 1; synced = true; return "Synced"; }
     const double behind = static_cast<double>(age) / 120.0;
@@ -396,7 +411,11 @@ void App::DrawTopBar()
     const bool node_running = node_.Running();
     pills.emplace_back(status_.online ? "NODE ONLINE" : (node_running ? "NODE STARTING" : "NODE OFFLINE"),
                        status_.online ? theme::Green : theme::Amber, status_.online ? theme::GreenBg : theme::AmberBg);
-    if (status_.online) pills.emplace_back(synced ? "SYNCED" : "SYNCING", synced ? theme::Green : theme::Amber, synced ? theme::GreenBg : theme::AmberBg);
+    if (status_.online) {
+        std::string label = synced ? "SYNCED" : "SYNCING";
+        if (!synced && status_.sync_known && status_.behind > 0) label = "BEHIND " + std::to_string(status_.behind);
+        pills.emplace_back(label, synced ? theme::Green : theme::Amber, synced ? theme::GreenBg : theme::AmberBg);
+    }
     pills.emplace_back(std::to_string(status_.peers) + (status_.peers == 1 ? " PEER" : " PEERS"), status_.peers ? theme::Text : theme::Muted, theme::Card);
     pills.emplace_back(miner_.Running() ? "MINING " + FormatRate(miner_hs_) : "MINER OFF", miner_.Running() ? theme::GoldBright : theme::Muted, miner_.Running() ? theme::GoldBg : theme::Card);
     pills.emplace_back(ai_session_open_ ? "AI PORT OPEN" : "AI PORT CLOSED", ai_session_open_ ? theme::GoldBright : theme::Muted, theme::Card);
@@ -1112,7 +1131,8 @@ void App::DrawMining()
     if (miner_log_.empty()) ImGui::TextColored(theme::Faint, "(not started)");
     for (const auto& line : miner_log_) {
         const bool good = line.find("accepted") != std::string::npos;
-        ImGui::TextColored(good ? theme::GoldBright : theme::Muted, "%s", line.c_str());
+        const bool standby = line.rfind("standby:", 0) == 0;
+        ImGui::TextColored(good ? theme::GoldBright : (standby ? theme::Amber : theme::Muted), "%s", line.c_str());
     }
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();

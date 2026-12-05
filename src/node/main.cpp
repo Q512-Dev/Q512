@@ -41,6 +41,8 @@ struct Config
     bool rpc_port_set{false};
     std::string conf_path{};
     bool conf_explicit{false};
+    bool use_seeds{true};            // --no-seeds / seeds=0 skip the built-in seed list
+    bool mine_without_peers{false};  // --mine-without-peers / minewithoutpeers=1
 #if Q512_ENABLE_PROVISIONAL_MAINNET
     bool allow_provisional_mainnet{false};
 #endif
@@ -86,6 +88,8 @@ bool ParseArguments(
                 << "  --connect=HOST:PORT or [IPv6]:PORT\n"
                 << "  --addnode=HOST:PORT or [IPv6]:PORT   (repeatable; keeps retrying)\n"
                 << "  --conf=PATH   (default: q512.conf inside the data directory)\n"
+                << "  --no-seeds    do not dial the built-in seed node(s)\n"
+                << "  --mine-without-peers   let getblocktemplate serve work with no peers\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                 << "  --development-allow-provisional-mainnet\n"
 #endif
@@ -96,7 +100,7 @@ bool ParseArguments(
         }
 
         if (argument == "--version") {
-            std::cout << "Q512 node v1.0.0\n"
+            std::cout << "Q512 node v1.0.1\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                       << "chain=devtest (development)\n"
 #else
@@ -221,6 +225,16 @@ bool ParseArguments(
             continue;
         }
 
+        if (argument == "--no-seeds") {
+            config.use_seeds = false;
+            continue;
+        }
+
+        if (argument == "--mine-without-peers") {
+            config.mine_without_peers = true;
+            continue;
+        }
+
         if (argument.rfind("--conf=", 0) == 0) {
             config.conf_path = argument.substr(7);
             config.conf_explicit = true;
@@ -304,6 +318,12 @@ bool LoadConfFile(Config& config)
                 return false;
             }
         }
+        else if (key == "seeds") {
+            config.use_seeds = !(value == "0" || value == "false" || value == "no");
+        }
+        else if (key == "minewithoutpeers") {
+            config.mine_without_peers = value == "1" || value == "true" || value == "yes";
+        }
         else if (key == "datadir") {
             // Only honoured when the file was chosen with --conf (the default
             // file lives inside the data directory, so it cannot move it).
@@ -373,7 +393,7 @@ int main(
     }
 
     std::cout
-        << "Q512 node v1.0.0\n"
+        << "Q512 node v1.0.1\n"
         << "data directory="
         << config.data_dir
         << '\n'
@@ -663,48 +683,52 @@ int main(
         << config.rpc_port
         << '\n';
 
-    for (const auto& endpoint : config.connect_endpoints) {
-        p2p.RememberAddress(endpoint);
-    }
-    if (config.connect_endpoints.empty() &&
+    // Configured peers plus the built-in seed(s) are persistent: the node
+    // re-dials any of them that is not connected every 10 s, for as long as
+    // it runs. (v1.0.0 forgot a peer once its first connection succeeded and
+    // relied on an address book that could evict it.)
+    std::vector<q512::NetworkEndpoint> persistent = config.connect_endpoints;
+    if (config.use_seeds && !config.connect_required &&
         q512::IsFinalMainnetLaunchConfiguration(q512::MainnetParams())) {
         for (const auto& seed : q512::DefaultMainnetSeeds()) {
-            config.connect_endpoints.push_back(seed);
-            p2p.RememberAddress(seed);
+            if (std::find(persistent.begin(), persistent.end(), seed) == persistent.end()) {
+                persistent.push_back(seed);
+            }
         }
     }
+    for (const auto& endpoint : persistent) {
+        p2p.AddPersistentPeer(endpoint);
+    }
+    p2p.SetExpectPeers(!persistent.empty() && !config.mine_without_peers);
 
-    std::vector<q512::NetworkEndpoint> pending = config.connect_endpoints;
-
-    if (!pending.empty()) {
+    if (!persistent.empty()) {
 
         std::size_t connected_count = 0;
+        std::size_t unreachable = 0;
 
-        for (auto it = pending.begin(); it != pending.end();) {
+        for (const auto& endpoint : persistent) {
 
             bool connected = false;
+            const int attempts = config.connect_required ? 10 : 3;
 
             for (int attempt = 1;
-                 attempt <= 10;
+                 attempt <= attempts;
                  ++attempt) {
 
-                if (p2p.Connect(*it)) {
-
+                if (p2p.Connect(endpoint)) {
                     connected = true;
-
                     std::cout
                         << "connected to "
-                        << q512::RenderEndpoint(*it)
+                        << q512::RenderEndpoint(endpoint)
                         << '\n';
-
                     break;
                 }
 
                 std::cerr
                     << "P2P connection attempt "
-                    << attempt
-                    << "/10 to "
-                    << q512::RenderEndpoint(*it)
+                    << attempt << '/' << attempts
+                    << " to "
+                    << q512::RenderEndpoint(endpoint)
                     << " failed; retrying...\n";
 
                 std::this_thread::sleep_for(
@@ -713,10 +737,9 @@ int main(
 
             if (connected) {
                 ++connected_count;
-                it = pending.erase(it);
             }
             else {
-                ++it;
+                ++unreachable;
             }
         }
 
@@ -731,44 +754,19 @@ int main(
             return 1;
         }
 
-        if (!pending.empty()) {
+        if (unreachable != 0) {
             std::cerr
-                << pending.size()
-                << " addnode peer(s) unreachable; will keep retrying in the background\n";
+                << unreachable
+                << " peer(s) unreachable; will keep retrying in the background\n";
         }
     }
 
     while (true) {
-
-        std::this_thread::sleep_for(
-            std::chrono::seconds(pending.empty() ? 60 : 30));
-
-        for (auto it = pending.begin(); it != pending.end();) {
-            if (p2p.Connect(*it)) {
-                std::cout
-                    << "connected to "
-                    << q512::RenderEndpoint(*it)
-                    << '\n';
-                it = pending.erase(it);
-            }
-            else {
-                ++it;
-            }
-        }
-
-        if (p2p.GetOutboundPeerCount() < q512::P2P_MAX_OUTBOUND_PEERS) {
-            for (const auto& endpoint : p2p.GetKnownAddresses()) {
-                if (p2p.GetOutboundPeerCount() >= q512::P2P_MAX_OUTBOUND_PEERS) {
-                    break;
-                }
-                if (p2p.Connect(endpoint)) {
-                    std::cout
-                        << "connected to "
-                        << q512::RenderEndpoint(endpoint)
-                        << " (addr gossip)\n";
-                }
-            }
-        }
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        p2p.MaintainConnections();
+        // Evaluates the mining gate so pause/resume is logged even when no
+        // miner is asking.
+        p2p.GetSyncStatus();
     }
 
     return 0;

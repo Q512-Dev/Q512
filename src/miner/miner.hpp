@@ -44,6 +44,13 @@ std::string BuildWaitForNewBlockRequest(
     std::uint64_t timeout_milliseconds);
 std::uint64_t WorkerNonce(std::uint64_t start, std::size_t worker, std::size_t workers);
 
+/* v1.0.1 nodes refuse getblocktemplate with "node-not-synced" while they
+   are behind the network or cut off from peers. */
+bool ParseNotSyncedResponse(const std::string& response, std::string& reason);
+/* Reads "miningready" from waitfornewblock/getblockchaininfo; false when the
+   field is absent (older node). */
+bool ParseMiningReady(const std::string& response, bool& ready);
+
 enum class SubmitResult { Accepted, Duplicate, SideChain, Rejected, Error };
 SubmitResult ClassifySubmitResponse(const std::string& response);
 

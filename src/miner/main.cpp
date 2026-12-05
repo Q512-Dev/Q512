@@ -284,6 +284,7 @@ int main(int argc, char** argv)
     std::mutex event_mutex;
     std::condition_variable event_cv;
     std::atomic<bool> tip_moved{false};
+    std::atomic<bool> paused{false};
 
     std::vector<std::thread> workers;
     workers.reserve(config.threads);
@@ -293,7 +294,7 @@ int main(int argc, char** argv)
             std::uint64_t seen = 0;
             while (!stopping.load(std::memory_order_acquire)) {
                 const std::uint64_t gen = job_generation.load(std::memory_order_acquire);
-                if (gen == 0 || gen == seen) {
+                if (gen == 0 || gen == seen || paused.load(std::memory_order_acquire)) {
                     std::unique_lock<std::mutex> lock(job_mutex);
                     job_cv.wait_for(lock, std::chrono::milliseconds(100), [&] {
                         return stopping.load(std::memory_order_acquire) ||
@@ -311,6 +312,7 @@ int main(int argc, char** argv)
                 std::uint64_t local = 0;
                 for (std::uint64_t nonce = q512::miner::WorkerNonce(0, i, config.threads);
                      !stopping.load(std::memory_order_relaxed) &&
+                     !paused.load(std::memory_order_relaxed) &&
                      job_generation.load(std::memory_order_relaxed) == seen;
                      nonce += config.threads) {
                     header.nonce = nonce;
@@ -346,6 +348,7 @@ int main(int argc, char** argv)
             current_job = std::move(job);
             last_height = current_job.height;
             solved.store(false, std::memory_order_release);
+            paused.store(false, std::memory_order_release);
             job_generation.fetch_add(1, std::memory_order_release);
         }
         job_cv.notify_all();
@@ -356,12 +359,19 @@ int main(int argc, char** argv)
         }
     };
 
+    std::string not_synced_reason;
     auto fetch_template = [&](q512::miner::Template& job) -> bool {
         std::string response;
-        return rpc.Call(
-                   q512::miner::BuildTemplateRequest(config.payout_commitment),
-                   response) &&
-            q512::miner::ParseTemplateResponse(response, job);
+        not_synced_reason.clear();
+        if (!rpc.Call(
+                q512::miner::BuildTemplateRequest(config.payout_commitment),
+                response)) {
+            return false;
+        }
+        if (q512::miner::ParseNotSyncedResponse(response, not_synced_reason)) {
+            return false;
+        }
+        return q512::miner::ParseTemplateResponse(response, job);
     };
 
     std::thread tip_watcher([&] {
@@ -391,6 +401,12 @@ int main(int argc, char** argv)
                         response) &&
                     q512::miner::ParseChainTipResponse(response, tip, height)) {
                     changed = tip != watch;
+                    bool ready = true;
+                    if (q512::miner::ParseMiningReady(response, ready) && !ready) {
+                        // Node fell behind (or lost its peers): drop the
+                        // job now instead of hashing a stale tip.
+                        changed = true;
+                    }
                 }
                 else if (!stopping.load(std::memory_order_acquire)) {
                     longpoll_ok = false;
@@ -401,6 +417,10 @@ int main(int argc, char** argv)
                 if (watcher.Call(q512::miner::BuildBlockchainInfoRequest(), response) &&
                     q512::miner::ParseChainTipResponse(response, tip, height)) {
                     changed = tip != watch;
+                    bool ready = true;
+                    if (q512::miner::ParseMiningReady(response, ready) && !ready) {
+                        changed = true;
+                    }
                 }
                 if (!changed && !stopping.load(std::memory_order_acquire)) {
                     InterruptibleSleep(std::chrono::milliseconds(150));
@@ -414,14 +434,47 @@ int main(int argc, char** argv)
         }
     });
 
+    bool standing_by = false;
+    auto standby_since = std::chrono::steady_clock::now();
+    auto standby_logged = standby_since;
     while (!stopping.load()) {
         q512::miner::Template job;
         if (!fetch_template(job)) {
             if (stopping.load()) break;
+            if (!not_synced_reason.empty()) {
+                // Stop hashing the old job: it builds on a stale tip.
+                paused.store(true, std::memory_order_release);
+                job_generation.fetch_add(1, std::memory_order_release);
+                job_cv.notify_all();
+                const auto now = std::chrono::steady_clock::now();
+                if (!standing_by) {
+                    standing_by = true;
+                    standby_since = now;
+                    standby_logged = now;
+                    std::cout << "standby: mining paused, " << not_synced_reason
+                              << "; will resume automatically once the node catches up"
+                              << std::endl;
+                }
+                else if (now - standby_logged >= std::chrono::seconds(30)) {
+                    standby_logged = now;
+                    std::cout << "standby: still paused after "
+                              << std::chrono::duration_cast<std::chrono::seconds>(now - standby_since).count()
+                              << " s, " << not_synced_reason << std::endl;
+                }
+                InterruptibleSleep(std::chrono::milliseconds(1000));
+                continue;
+            }
             std::cerr << "template unavailable\n";
             report_rate(false);
             InterruptibleSleep(std::chrono::milliseconds(200));
             continue;
+        }
+        if (standing_by) {
+            standing_by = false;
+            std::cout << "resume: node synced again after "
+                      << std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::steady_clock::now() - standby_since).count()
+                      << " s; mining height " << job.height << std::endl;
         }
         tip_moved.store(false, std::memory_order_release);
         publish_job(std::move(job));

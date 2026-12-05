@@ -1207,12 +1207,29 @@ std::string RPCServer::HandleRequest(
     }
 }
 
+namespace {
+
+std::string SyncStatusJson(const P2PSyncStatus& sync)
+{
+    return
+        "\"syncpeers\":" + std::to_string(sync.peers) + ","
+        "\"peerheight\":" + std::to_string(sync.have_peer_height ? sync.best_peer_height : 0) + ","
+        "\"peerheightknown\":" + std::string(sync.have_peer_height ? "true" : "false") + ","
+        "\"behind\":" + std::to_string(sync.behind) + ","
+        "\"synced\":" + std::string(sync.synced ? "true" : "false") + ","
+        "\"miningready\":" + std::string(sync.mining_ready ? "true" : "false") + ","
+        "\"syncstatus\":\"" + EscapeJson(sync.reason) + "\"";
+}
+
+} // namespace
+
 std::string RPCServer::GetBlockchainInfo()
 {
     // Read the peer count before taking the chain lock so the RPC never
     // holds chain_mutex_ while waiting on the P2P peer lock.
     const std::size_t connections =
         p2p_.GetPeerAddresses().size();
+    const P2PSyncStatus sync = p2p_.GetSyncStatus();
 
     std::lock_guard<std::mutex> lock(
         chain_mutex_);
@@ -1246,6 +1263,7 @@ std::string RPCServer::GetBlockchainInfo()
         ","
         "\"connections\":" +
         std::to_string(connections) +
+        "," + SyncStatusJson(sync) +
         "}");
 }
 
@@ -1266,7 +1284,7 @@ std::string RPCServer::AddNode(
 
     // Remember it first so the node's background loop keeps retrying even
     // if this immediate attempt fails or the peer is already connected.
-    p2p_.RememberAddress(endpoint);
+    p2p_.AddPersistentPeer(endpoint);
     const bool connected = p2p_.Connect(endpoint);
 
     return JsonOk(
@@ -1353,7 +1371,7 @@ std::string RPCServer::GetBlock(
 std::string RPCServer::GetPeerInfo()
 {
     const auto peers =
-        p2p_.GetPeerAddresses();
+        p2p_.GetPeerInfo();
 
     std::string json = "[";
 
@@ -1367,8 +1385,13 @@ std::string RPCServer::GetPeerInfo()
 
         json +=
             "{\"addr\":\"" +
-            EscapeJson(peers[i]) +
-            "\"}";
+            EscapeJson(peers[i].address) +
+            "\",\"inbound\":" + (peers[i].inbound ? "true" : "false") +
+            ",\"handshaken\":" + (peers[i].handshaken ? "true" : "false") +
+            ",\"startheight\":" + std::to_string(peers[i].claimed_height) +
+            ",\"height\":" + std::to_string(peers[i].verified_height) +
+            ",\"lastrecv\":" + std::to_string(peers[i].last_receive_seconds) +
+            "}";
     }
 
     json += "]";
@@ -1423,6 +1446,19 @@ std::string RPCServer::GetMiningInfo()
 std::string RPCServer::GetBlockTemplate(
     const std::string& request)
 {
+    {
+        /* Mining gate: never hand out work on a tip the network has left
+           behind (or while cut off from every configured peer). */
+        const P2PSyncStatus sync = p2p_.GetSyncStatus();
+        if (!sync.mining_ready) {
+            return
+                "{\"error\":\"node-not-synced\",\"message\":\"" +
+                EscapeJson(sync.reason) + "\",\"height\":" +
+                std::to_string(sync.local_height) + ",\"peerheight\":" +
+                std::to_string(sync.best_peer_height) + "}";
+        }
+    }
+
     std::string payout_hex;
     if (!ExtractString(
             request,
@@ -1907,12 +1943,19 @@ std::string RPCServer::WaitForNewBlock(const std::string& request)
         start_seq = tip_notify_seq_;
     }
 
+    const auto sync_fields = [&]() {
+        const P2PSyncStatus sync = p2p_.GetSyncStatus();
+        return std::string(",\"synced\":") + (sync.synced ? "true" : "false") +
+            ",\"miningready\":" + (sync.mining_ready ? "true" : "false");
+    };
+
     auto [tip, height] = current();
     if (!have_watch || tip != watch) {
         return JsonOk(
             "{"
             "\"height\":" + std::to_string(height) + ","
-            "\"bestblockhash\":\"" + HashToString(tip) + "\""
+            "\"bestblockhash\":\"" + HashToString(tip) + "\"" +
+            sync_fields() +
             "}");
     }
 
@@ -1930,7 +1973,8 @@ std::string RPCServer::WaitForNewBlock(const std::string& request)
     return JsonOk(
         "{"
         "\"height\":" + std::to_string(latest_height) + ","
-        "\"bestblockhash\":\"" + HashToString(latest) + "\""
+        "\"bestblockhash\":\"" + HashToString(latest) + "\"" +
+        sync_fields() +
         "}");
 }
 

@@ -160,4 +160,18 @@ std::string BuildWaitForNewBlockRequest(const BlockHash& tip, std::uint64_t time
 }
 std::uint64_t WorkerNonce(std::uint64_t start, std::size_t worker, std::size_t workers) { return start + worker % workers; }
 SubmitResult ClassifySubmitResponse(const std::string& response) { if (response.find("\"status\":\"accepted\"") != std::string::npos) return SubmitResult::Accepted; if (response.find("\"status\":\"duplicate\"") != std::string::npos) return SubmitResult::Duplicate; if (response.find("\"status\":\"side-chain\"") != std::string::npos) return SubmitResult::SideChain; return response.find("\"error\"") != std::string::npos ? SubmitResult::Rejected : SubmitResult::Error; }
+bool ParseNotSyncedResponse(const std::string& response, std::string& reason)
+{
+    if (response.find("\"error\":\"node-not-synced\"") == std::string::npos) return false;
+    if (!JsonString(response, "message", reason) || reason.empty()) reason = "node is not synced with the network";
+    return true;
+}
+
+bool ParseMiningReady(const std::string& response, bool& ready)
+{
+    if (response.find("\"miningready\":false") != std::string::npos) { ready = false; return true; }
+    if (response.find("\"miningready\":true") != std::string::npos) { ready = true; return true; }
+    return false;   // node older than v1.0.1: no gate information
+}
+
 } // namespace q512::miner

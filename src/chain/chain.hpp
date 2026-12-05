@@ -138,6 +138,8 @@ public:
 
     bool GetActiveBlockHash(std::uint64_t height, BlockHash& hash) const;
     bool GetActiveBlockHeight(const BlockHash& hash, std::uint64_t& height) const;
+    /* Height of any indexed block, active or side chain (read-only). */
+    bool GetIndexedBlockHeight(const BlockHash& hash, std::uint64_t& height) const;
     bool GetMedianTimePast(const BlockHash& parent, std::uint64_t& median_time) const;
     bool GetUtxoEntry(
         const BlockHash& at_block,

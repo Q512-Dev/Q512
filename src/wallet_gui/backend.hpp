@@ -72,6 +72,13 @@ struct NodeStatus
     std::uint64_t tiptime{0};
     std::size_t peers{0};
     std::vector<std::string> peer_addrs;
+    /* v1.0.1 node sync report (sync_known=false for an older node). */
+    bool sync_known{false};
+    bool synced{false};
+    bool mining_ready{true};
+    std::uint64_t peer_height{0};
+    std::uint64_t behind{0};
+    std::string sync_status;
     std::uint32_t bits{0};
     std::uint64_t mempool{0};
     bool wallet_ok{false};

@@ -109,6 +109,14 @@ ones. You can also add a peer while running, from **Network & peers > Add
 peer** in the wallet window (optionally saved to `q512.conf`), the console
 command `addnode node=IP:51212`, or `--addnode=IP:51212` on the command line.
 
+Every configured peer (and one added with `addnode` while running) is
+re-dialled within about 10 seconds whenever it is not connected. Since
+v1.0.1 the node also asks each peer for anything past its tip every 30
+seconds. That keeps it on the network tip if a block announcement is lost,
+and a connection that has silently died (router or NAT dropped it, PC woke
+from sleep) is noticed within about a minute and re-dialled. In v1.0.0 the
+node waited forever on a connection like that.
+
 ### 3. Start the node
 
 Start `q512-gui`; when no node is answering on the RPC port it starts `q512d`
@@ -117,7 +125,34 @@ the node yourself with `start-node.bat` / `./start-node.sh` (or
 `q512d --conf=q512.conf`); the window then attaches to it. Open TCP 51212 in
 your firewall for inbound peers. RPC listens on 127.0.0.1:51213 only.
 
+### Run a public node (open port 51212)
+
+The node never opens ports by itself (no UPnP). You only need this to accept
+inbound peers. Outbound connections, syncing and mining work without it.
+
+1. **Router:** forward TCP port 51212 to the LAN IP of the machine running
+   `q512d` (look for "Port forwarding" or "Virtual server" in the router's
+   admin page).
+2. **Firewall on that machine:**
+   - Windows (Command Prompt run as administrator):
+     `netsh advfirewall firewall add rule name="Q512 node" dir=in action=allow protocol=TCP localport=51212`
+   - Linux: `sudo ufw allow 51212/tcp`
+3. **Check it:** leave the node running. Within about 10 minutes your public
+   IP should appear on https://explorer.q512.dev/network.html.
+
+Privacy: anyone can see a public node's IP address, so use a VPS if you do
+not want to show your home IP.
+
 ### 4. Mine to your own payout
+
+Since v1.0.1 the node will not hand out mining work while it is behind the
+network or cut off from its peers. The miner prints `standby: mining paused,
+...` and carries on by itself as soon as the node has caught up (`resume:
+...`), so a miner left running overnight does not spend hours on a stale
+block. The wallet window shows **SYNCED** only after a live peer has
+confirmed it has nothing newer, and **BEHIND n** while it is catching up. A
+private single-node test can turn the pause off with `minewithoutpeers=1` in
+`q512.conf` or `--mine-without-peers`.
 
 Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (`q512-miner` or the Mining page in `q512-gui`).
 

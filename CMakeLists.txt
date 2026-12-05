@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Q512 VERSION 1.0.0 LANGUAGES CXX)
+project(Q512 VERSION 1.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -419,6 +419,10 @@ add_executable(q512_p2p_sync_integration_tests tests/unit/p2p_sync_integration_t
 target_link_libraries(q512_p2p_sync_integration_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_sync_integration_tests COMMAND q512_p2p_sync_integration_tests)
 
+add_executable(q512_p2p_tip_following_tests tests/unit/p2p_tip_following_tests.cpp)
+target_link_libraries(q512_p2p_tip_following_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_tip_following_tests COMMAND q512_p2p_tip_following_tests)
+
 add_executable(q512_p2p_fork_reorg_integration_tests tests/unit/p2p_fork_reorg_integration_tests.cpp)
 target_link_libraries(q512_p2p_fork_reorg_integration_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_fork_reorg_integration_tests COMMAND q512_p2p_fork_reorg_integration_tests)
@@ -584,6 +588,7 @@ if(Q512_BUILD_TEST_SUITE)
         q512_p2p_integration_tests
         q512_p2p_sync_integration_tests
         q512_p2p_fork_reorg_integration_tests
+        q512_p2p_tip_following_tests
         q512_p2p_ipv6_integration_tests
     )
 
