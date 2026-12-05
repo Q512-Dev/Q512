@@ -20,11 +20,10 @@ software, so no GPU driver is needed.
 
   chmod +x q512-gui q512d q512-miner q512-wallet start-node.sh start-miner.sh
 
-IMPORTANT (pre-launch build): the launch genesis block is not final yet.
-Until it is, the production q512d prints "mainnet genesis and launch
-difficulty are provisional; refusing production-style startup" and exits.
-That is expected. The launch download will be rebuilt with the final genesis.
-The "devtest" tarball is a disposable test chain only.
+This build runs Q512 mainnet with the final, frozen genesis block. The
+"devtest" tarball is a separate, disposable test chain: it has its own
+genesis and network magic, its coins are worthless, and devtest and mainnet
+nodes never connect to each other.
 
 This package ships with no peer addresses. The public node addresses are
 published in the launch announcement thread only. You add them to q512.conf

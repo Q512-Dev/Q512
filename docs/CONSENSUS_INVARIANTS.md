@@ -3,7 +3,7 @@
 ## Identity and serialization
 
 - Consensus serialization is deterministic, integer-only, and little-endian for fixed-width integers.
-- The current version-1 mainnet genesis is a **provisional development genesis**, covered by header, merkle-root, and hash vectors so accidental changes are visible. It is not the final launch genesis and is not frozen.
+- The version-1 mainnet genesis is **frozen** (`LaunchMainnetParams()`, see `docs/LAUNCH_CONSENSUS.md`). Its coinbase has a zero-value unspendable `0x51` output and a zero-value data output (`0x6a` followed by the dated headline). The devtest development chain keeps the earlier trivial genesis under its own magic and chain id; tests pin both.
 - CompactSize uses exactly one minimal encoding: direct bytes through 252, `0xfd` plus little-endian `uint16` through 65,535, `0xfe` plus `uint32` through `UINT32_MAX`, and `0xff` plus `uint64` above that. Counts and byte vectors are bounded before allocation.
 - Mainnet, Testnet, and Regtest have distinct network magic, chain identifiers, fixed genesis blocks, default ports, and address prefixes. Protocol-v2 peers must match both message magic and hello identity before synchronization.
 

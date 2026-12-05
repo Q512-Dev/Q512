@@ -15,10 +15,10 @@ What's in this folder
 The programs are fully static 64-bit builds. They need no extra DLLs and no
 WSL; only standard Windows system libraries are used.
 
-IMPORTANT (pre-launch build): the launch genesis block is not final yet. Until
-it is, q512d.exe in this production build prints "mainnet genesis and launch
-difficulty are provisional; refusing production-style startup" and exits.
-That is expected. The launch download will be rebuilt with the final genesis.
+This build runs Q512 mainnet with the final, frozen genesis block. The
+"devtest" zip is a separate, disposable test chain: it has its own genesis
+and network magic, its coins are worthless, and devtest and mainnet nodes
+never connect to each other.
 
 This package ships with no peer addresses. The public node addresses are
 published in the launch announcement thread only. You add them to q512.conf

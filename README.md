@@ -11,8 +11,9 @@ carry up to **512 bytes of encrypted cargo** in any format.
   permanent 1 Q512 tail. No premine.
 - **Ticker:** Q512. Addresses are Bech32 with the `q5` prefix.
 
-> Status: pre-launch development. Mainnet and testnet genesis blocks are
-> provisional; do not use Q512 for value yet.
+> Status: pre-launch. The mainnet genesis is frozen (see
+> [`docs/LAUNCH_CONSENSUS.md`](docs/LAUNCH_CONSENSUS.md)); the network has not
+> launched yet. Testnet and regtest keep development genesis blocks.
 
 See [`docs/Q512_PARAMETERS.md`](docs/Q512_PARAMETERS.md) for network constants,
 and `docs/` for consensus, post-quantum design, and testing notes.
@@ -131,8 +132,8 @@ static SDL2 (and on Linux a static X11 stack) built by
 `contrib/gui/build-gui-deps.sh`; see `contrib/linux/build-linux64.sh` and
 `contrib/windows/build-win64.sh`.
 
-The multi-process integration tests need a development build that permits the
-provisional mainnet genesis:
+The test suite mines on the separate devtest development chain, so it needs a
+devtest build (production configurations only build two startup smoke tests):
 
 ```sh
 cmake -S . -B build-devnet -GNinja -DCMAKE_BUILD_TYPE=Release -DQ512_ENABLE_PROVISIONAL_MAINNET=ON

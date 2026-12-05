@@ -254,7 +254,14 @@ ValidationResult ValidateCoinbaseTransactionDetailed(
          * ownership commitment format.
          */
         if (height == 0) {
-            if (output.script != Bytes{0x51}) {
+            const bool burn = output.script == Bytes{0x51};
+            const bool message =
+                output.value == 0 &&
+                output.script.size() >= 2 &&
+                output.script.size() <= MAX_GENESIS_MESSAGE_SCRIPT_SIZE &&
+                output.script.size() != LEGACY_OWNER_COMMITMENT_SIZE &&
+                output.script.front() == GENESIS_MESSAGE_MARKER;
+            if (!burn && !message) {
                 return {RejectReason::BadCoinbase};
             }
         }

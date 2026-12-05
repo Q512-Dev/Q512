@@ -97,7 +97,63 @@ bool AddIssuance(
 
 } // namespace
 
-const ChainParams& MainnetParams()
+/*
+ * Frozen launch genesis. See docs/LAUNCH_CONSENSUS.md ("Frozen mainnet
+ * genesis") for the derivation of every value here. Changing any of them
+ * creates a different chain.
+ */
+const ChainParams& LaunchMainnetParams()
+{
+    static const ChainParams params{
+        Network::Mainnet,
+
+        0x5135314d, /* "Q51M" */
+        0x51354d31, /* "Q5M1" */
+        51212,
+        51213,
+        "q5",
+
+        /* About 15,000,000 expected hashes: 125 kH/s at 120 seconds. */
+        LAUNCH_GENESIS_BITS,
+
+        1796400133, /* 2026-12-04 16:02:13 UTC */
+
+        8012189769,
+
+        GenesisStatus::FinalLaunch,
+
+        INITIAL_SUBSIDY,
+        TAIL_SUBSIDY,
+        BLOCKS_PER_SUBSIDY_EPOCH,
+        SUBSIDY_REDUCTION_NUMERATOR,
+        SUBSIDY_REDUCTION_DENOMINATOR,
+
+        Hash256{
+            0x44, 0x2d, 0x0e, 0x84, 0xe0, 0x79, 0x6b, 0x39,
+            0x58, 0x71, 0xa6, 0x03, 0x0b, 0x0f, 0xdc, 0x1a,
+            0x1f, 0x15, 0x41, 0x03, 0xfa, 0x38, 0x1b, 0xfa,
+            0x97, 0x51, 0x89, 0x4d, 0xa8, 0xb3, 0x83, 0x38
+        },
+
+        TARGET_BLOCK_TIME_SECONDS,
+        LAUNCH_POW_LIMIT_BITS,
+        ASERT_HALF_LIFE_SECONDS,
+
+        MAINNET_DEPLOYMENTS.data(),
+        MAINNET_DEPLOYMENTS.size(),
+
+        LAUNCH_GENESIS_MESSAGE
+    };
+
+    return params;
+}
+
+/*
+ * Development chain used by devtest packages. It keeps the original
+ * provisional genesis so existing devtest meshes stay compatible, but its
+ * magic and chain id differ from the launch chain, so the two never mix.
+ */
+const ChainParams& DevtestMainnetParams()
 {
     static const ChainParams params{
         Network::Mainnet,
@@ -138,6 +194,15 @@ const ChainParams& MainnetParams()
     };
 
     return params;
+}
+
+const ChainParams& MainnetParams()
+{
+#if Q512_ENABLE_PROVISIONAL_MAINNET
+    return DevtestMainnetParams();
+#else
+    return LaunchMainnetParams();
+#endif
 }
 
 const ChainParams& TestnetParams()

@@ -40,9 +40,9 @@ Maximum spendable issuance is 25 Q512 lower at every nonzero checkpoint because 
 
 ## Launch genesis and initial difficulty
 
-The pinned mainnet object in this tree is a **provisional development genesis** with the known trivial regtest-equivalent target. Normal mainnet startup refuses it unless the operator supplies the explicit development-only `--development-allow-provisional-mainnet` flag. Regtest intentionally retains the trivial target; testnet retains development-friendly provisional parameters. A final mainnet configuration must be marked `FinalLaunch` and must use both a genesis target and PoW limit distinct from the known trivial regtest value.
+Mainnet genesis is frozen (`LaunchMainnetParams()`, status `FinalLaunch`). Its values and the difficulty derivation are in `docs/LAUNCH_CONSENSUS.md` ("Frozen mainnet genesis"). Production builds run it with no flag. The genesis target (`0x1e011e54`, about 15,000,000 expected hashes) is 228x harder than the PoW limit (`0x1f00ffff`), which leaves ASERT the required downward headroom (at least 128x).
 
-The final launch timestamp and initial target are deliberately not selected here. They are to be set near public launch using measured RandomX hashrate and launch coordination, then regenerated and mined through the canonical genesis builder and reviewed as new golden vectors. The launch target must be materially harder than the configured PoW limit so ASERT has enough downward-difficulty headroom for severe hashrate loss; starting at the limit would clip that recovery. The current hash is unchanged by the blocker repair and must not be advertised as an immutable launch genesis.
+Devtest builds (`-DQ512_ENABLE_PROVISIONAL_MAINNET=ON`) run a separate development chain (`DevtestMainnetParams()`): the original trivial-target genesis with its own network magic and chain id, still gated by `--development-allow-provisional-mainnet`. Regtest intentionally retains the trivial target; testnet retains development-friendly provisional parameters.
 
 ## Static activation
 

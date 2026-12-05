@@ -3,6 +3,8 @@
 #include "chain/block.hpp"
 #include "consensus/consensus.hpp"
 
+#include <utility>
+
 namespace q512 {
 
 Transaction BuildGenesisCoinbase(
@@ -30,6 +32,22 @@ Transaction BuildGenesisCoinbase(
     output.value = 0;
     output.script = {0x51};
     tx.outputs.push_back(output);
+
+    /*
+     * The launch genesis also commits a dated headline in a zero-value
+     * data output (0x6a marker followed by the text). It can never be
+     * spent: it is not a 32-byte ownership commitment.
+     */
+    if (!params.genesis_message.empty()) {
+        TxOutput message;
+        message.value = 0;
+        message.script.push_back(GENESIS_MESSAGE_MARKER);
+        message.script.insert(
+            message.script.end(),
+            params.genesis_message.begin(),
+            params.genesis_message.end());
+        tx.outputs.push_back(std::move(message));
+    }
 
     /* Genesis carries the canonical empty version-1 note encoding. */
     tx.payload.version = ENCRYPTED_PAYLOAD_VERSION_LEGACY;

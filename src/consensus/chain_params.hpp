@@ -22,6 +22,18 @@ inline constexpr std::uint32_t TRIVIAL_REGTEST_POW_BITS =
  */
 inline constexpr std::uint64_t MIN_FINAL_LAUNCH_TARGET_RATIO = 128;
 
+/*
+ * Frozen launch values. Genesis bits give about 15,000,000 expected
+ * RandomX hashes per block: 125 kH/s of network hashrate at the
+ * 120-second target. The PoW limit (about 65,537 hashes per block) is the
+ * floor ASERT can ease to, 228x easier than genesis.
+ */
+inline constexpr std::uint32_t LAUNCH_GENESIS_BITS = 0x1e011e54;
+inline constexpr std::uint32_t LAUNCH_POW_LIMIT_BITS = 0x1f00ffff;
+inline constexpr std::string_view LAUNCH_GENESIS_MESSAGE =
+    "nsa.gov 02/Dec/2026 NSA Advises Immediate Transition to "
+    "Post-Quantum Cryptography to Protect National Security Systems";
+
 enum class GenesisStatus : std::uint8_t
 {
     ProvisionalDevelopment = 1,
@@ -56,9 +68,27 @@ struct ChainParams {
 
     const ConsensusDeployment* deployments;
     std::size_t deployment_count;
+
+    /*
+     * Optional text committed in a zero-value, unspendable second output
+     * of the genesis coinbase. Empty for development and test chains.
+     */
+    std::string_view genesis_message{};
 };
 
+/*
+ * MainnetParams() is the chain a build runs as "mainnet":
+ *  - production builds (Q512_ENABLE_PROVISIONAL_MAINNET=0): the frozen
+ *    launch chain, LaunchMainnetParams();
+ *  - devtest builds (Q512_ENABLE_PROVISIONAL_MAINNET=1): the separate
+ *    development chain, DevtestMainnetParams(), which has its own genesis,
+ *    network magic and chain id and still requires
+ *    --development-allow-provisional-mainnet.
+ * Both are always defined so tests can check that they cannot mix.
+ */
 const ChainParams& MainnetParams();
+const ChainParams& LaunchMainnetParams();
+const ChainParams& DevtestMainnetParams();
 const ChainParams& TestnetParams();
 const ChainParams& RegtestParams();
 

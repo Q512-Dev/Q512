@@ -8,10 +8,9 @@
 namespace q512 {
 
 /*
- * Hardcoded mainnet seeds, filled when genesis is frozen (Oracle Cloud
- * Always Free ARM is the intended primary seed). Left empty while genesis
- * is provisional so isolated devtest meshes are not accidentally mixed
- * with a public chain of the same genesis hash.
+ * Hardcoded mainnet seeds. Deliberately empty: the source tree ships no
+ * peer addresses or DNS names. Operators add peers with addnode= in
+ * q512.conf from the launch announcement.
  */
 inline const NetworkEndpoint kMainnetSeeds[] = {
     /* e.g. NetworkEndpoint{"seed.example", 51212}, */

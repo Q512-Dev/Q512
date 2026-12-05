@@ -27,6 +27,11 @@ constexpr std::size_t MAX_ENCRYPTED_PAYLOAD_SIZE = 512;
 
 constexpr std::size_t MAX_OUTPUT_SCRIPT_SIZE = 10 * 1024;
 constexpr std::size_t LEGACY_OWNER_COMMITMENT_SIZE = 32;
+
+/* Height-zero only: a zero-value genesis data output is the marker byte
+   followed by the committed text. */
+constexpr std::uint8_t GENESIS_MESSAGE_MARKER = 0x6a;
+constexpr std::size_t MAX_GENESIS_MESSAGE_SCRIPT_SIZE = 256;
 constexpr std::size_t MAX_TRANSACTION_INPUTS = 4096;
 constexpr std::size_t MAX_TRANSACTION_OUTPUTS = 4096;
 constexpr std::size_t MAX_BLOCK_TRANSACTIONS = 10000;

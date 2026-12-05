@@ -1,15 +1,85 @@
 # Launch consensus and early-block fairness
 
 This is the freeze-time guidance for QuantumX ASERT, genesis difficulty, and
-propagation. Provisional development genesis stays intentionally easy so
-devtest and CI can mine. The numbers below apply when genesis is frozen for
-public launch.
+propagation, followed by the frozen mainnet genesis that resulted from it.
+The devtest chain stays intentionally easy so devtest and CI can mine.
 
 The 120-second target and the 25-coin block reward are unchanged. Nothing
 here is a mid-launch admin knob. Changing half-life, genesis bits, or the
 subsidy after nodes are already running would fork the network.
 
-## What goes wrong at a typical CPU launch
+## Frozen mainnet genesis
+
+These values are final. They live in `LaunchMainnetParams()`
+(`src/consensus/chain_params.cpp`). Any change is a different chain.
+
+| Field | Value |
+| --- | --- |
+| Genesis block hash (SHA-256 of the serialized header) | `442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338` |
+| Short hash (package names) | `442d0e8` |
+| Timestamp | `1796400133` (2026-12-04 16:02:13 UTC, 2026-12-04 11:02:13 America/New_York) |
+| Nonce | `8012189769` |
+| Compact bits | `0x1e011e54` |
+| PoW limit bits | `0x1f00ffff` |
+| Merkle root | `7616bb1a1c46037d774fc7f05643a75ec16de1d1177fbc8c224a2700e092a772` |
+| RandomX (QuantumX) proof-of-work hash | `f1883839c91a562f226e1d287d12f786c0a6e101d9e59bb9264fcac077000000` |
+| Coinbase message | `nsa.gov 02/Dec/2026 NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems` |
+| Network magic / chain id | `0x5135314d` ("Q51M") / `0x51354d31` ("Q5M1") |
+| Ports | P2P 51212, RPC 51213; addresses start `q51` |
+| Seeds / DNS in code | none (`kMainnetSeeds` is empty) |
+| Status | `FinalLaunch` |
+
+Hash functions: the block hash and merkle tree are SHA-256 (unchanged,
+see `docs/POST_QUANTUM_SECURITY.md`); proof of work is the QuantumX
+RandomX hash under the mainnet key `Q512-RandomX-Mainnet-v1`.
+
+Message and supply: the genesis coinbase has two zero-value outputs. The
+first (script `0x51`) is the canonical unspendable burn. The second is a
+data output, the byte `0x6a` followed by the ASCII headline above. Neither
+can ever be spent (not 32-byte ownership commitments). There is no premine,
+no developer reward and no warm-up: block 1 pays the full 25 coins, the
+reward falls to four fifths every 262,800 blocks, and ends in a 1-coin tail.
+The headline is NSA's press release of 2 December 2026, "NSA Advises
+Immediate Transition to Post-Quantum Cryptography to Protect National
+Security Systems" (nsa.gov).
+
+### Difficulty math
+
+Target block time 120 s, planned network hashrate 125 kH/s (middle of the
+100 to 150 kH/s band above):
+
+    expected hashes per block = 125,000 H/s x 120 s = 15,000,000
+    target T = 2^256 / 15,000,000
+    compact(T) = 0x1e011e54, i.e. T = 0x011e54 x 2^216
+    work = 2^256 / (T + 1) = 15,000,158.6 hashes per block
+    implied hashrate at 120 s = 125,001 H/s
+
+Check against the planning anchors: 100 kH/s is 12,000,000 hashes
+(`0x1e0165e9`), 150 kH/s is 18,000,000 (`0x1e00ee9b`); `0x1e011e54` sits
+between them. The PoW limit `0x1f00ffff` is 65,537 hashes per block, so
+genesis is 228.9x harder than the limit (the guardrail requires at least
+128x). From genesis the chain can ease by 228x, about 7.8 ASERT half-lives
+at one hour each, if hashrate collapses. The nonce was found by a
+parallel search on a 16-thread desktop at about 3.7 kH/s, after 12,189,696
+hashes in its range (expected 15,000,000; the nonce, 8,012,189,769, needs
+more than 32 bits and the header nonce is a full 64-bit field). To verify
+it, run the miner at that nonce; it prints the same merkle root, proof of
+work hash and genesis hash:
+
+    cmake --build <dir> --target q512-genesis-miner
+    <dir>/q512-genesis-miner 1796400133 1 8012189769
+
+(`contrib/genesis/mine_genesis.cpp`, prints nonce, merkle root and hash.)
+
+### Devtest chain
+
+Devtest builds (`-DQ512_ENABLE_PROVISIONAL_MAINNET=ON`) run a different
+chain: the old trivial-target genesis (`4bdbaf25...c501`) with network magic
+`0x51353132` and chain id `0x51354d4e`. A mainnet node refuses its
+handshake (magic and chain id differ), its genesis and its blocks;
+`consensus_freeze_blocker_tests` pins this.
+
+## What goes wrong at a typical CPU launch (rationale)
 
 RandomX is CPU-friendly. A Threadripper or EPYC box with 90+ threads often
 measures about 30–60 kH/s. A laptop is closer to 2–10 kH/s. If genesis is
@@ -18,7 +88,7 @@ sized for a handful of laptops, or left at the trivial PoW limit
 produce a burst of almost instant blocks and take most of the early coins
 before ASERT can catch up.
 
-The current development chain is a worked example: genesis is at the PoW
+The devtest development chain is a worked example: genesis is at the PoW
 limit, and if ASERT is anchored to a months-old genesis timestamp the
 scheduler thinks the chain is years behind, so difficulty never rises.
 That combination is not acceptable for launch.

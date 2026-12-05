@@ -89,8 +89,22 @@ bool ParseArguments(
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                 << "  --development-allow-provisional-mainnet\n"
 #endif
+                << "  --version\n"
                 << "  --help\n";
 
+            return false;
+        }
+
+        if (argument == "--version") {
+            std::cout << "Q512 node v1.0.0\n"
+#if Q512_ENABLE_PROVISIONAL_MAINNET
+                      << "chain=devtest (development)\n"
+#else
+                      << "chain=mainnet\n"
+#endif
+                      << "genesis=";
+            PrintHash(q512::MainnetParams().genesis_hash);
+            std::cout << '\n';
             return false;
         }
 
@@ -346,13 +360,14 @@ int main(
 #else
             false)) {
 #endif
-        std::cerr
-            << "ERROR: mainnet genesis and launch difficulty are provisional; "
-            << "refusing production-style startup\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
+        std::cerr
+            << "ERROR: this devtest build runs the separate development chain; "
+            << "refusing to start without --development-allow-provisional-mainnet\n"
             << "ERROR: use --development-allow-provisional-mainnet only for disposable development chains\n";
 #else
-            << "ERROR: this production build cannot enable provisional mainnet\n";
+        std::cerr
+            << "ERROR: mainnet launch parameters failed validation; refusing to start\n";
 #endif
         return 1;
     }

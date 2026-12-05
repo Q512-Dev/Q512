@@ -423,7 +423,127 @@ void TestAsertBranchReorgAndRecovery()
     std::filesystem::remove_all(path, ec);
 }
 
+void TestLaunchMainnetRejectsDevtestChain()
+{
+    const auto& launch = q512::LaunchMainnetParams();
+    const auto& devtest = q512::DevtestMainnetParams();
+
+    /* Separate wire identity: magic, hello chain id and genesis all differ. */
+    Q512_REQUIRE(launch.network == q512::Network::Mainnet);
+    Q512_REQUIRE(devtest.network == q512::Network::Mainnet);
+    Q512_REQUIRE(launch.network_magic != devtest.network_magic);
+    Q512_REQUIRE(launch.chain_id != devtest.chain_id);
+    Q512_REQUIRE(launch.genesis_hash != devtest.genesis_hash);
+    for (const auto* other : {&q512::TestnetParams(), &q512::RegtestParams()}) {
+        Q512_REQUIRE(launch.network_magic != other->network_magic);
+        Q512_REQUIRE(launch.chain_id != other->chain_id);
+    }
+#if Q512_ENABLE_PROVISIONAL_MAINNET
+    Q512_REQUIRE(&q512::MainnetParams() == &devtest);
+#else
+    Q512_REQUIRE(&q512::MainnetParams() == &launch);
+#endif
+
+    /* The launch chain is final and starts without any development flag;
+       the devtest chain still needs its flag in a devtest build. */
+    Q512_REQUIRE(launch.genesis_status == q512::GenesisStatus::FinalLaunch);
+    Q512_REQUIRE(launch.genesis_bits == q512::LAUNCH_GENESIS_BITS);
+    Q512_REQUIRE(launch.pow_limit_bits == q512::LAUNCH_POW_LIMIT_BITS);
+    Q512_REQUIRE(launch.target_spacing == 120);
+    Q512_REQUIRE(launch.asert_half_life == 3600);
+    Q512_REQUIRE(launch.default_p2p_port == 51212);
+    Q512_REQUIRE(launch.default_rpc_port == 51213);
+    Q512_REQUIRE(launch.address_hrp == "q5");
+    Q512_REQUIRE(q512::IsFinalMainnetLaunchConfiguration(launch));
+    Q512_REQUIRE(q512::ValidateNodeLaunchPolicy(launch, false));
+    Q512_REQUIRE(!q512::ValidateNodeLaunchPolicy(devtest, false));
+    Q512_REQUIRE(q512::ValidateNodeLaunchPolicy(devtest, true) ==
+        q512::BuildAllowsProvisionalMainnet());
+
+    /* Genesis difficulty: about 15,000,000 expected hashes per block. */
+    const q512::PowInteger work = q512::WorkForBits(launch.genesis_bits);
+    Q512_REQUIRE(work >= 14'900'000 && work <= 15'100'000);
+
+    /* Full 25-coin reward from block 1, one fifth less each 262,800 blocks,
+       1-coin tail; no premine (genesis outputs are worthless). */
+    Q512_REQUIRE(q512::BlockSubsidy(1, launch) == 25 * q512::COIN);
+    Q512_REQUIRE(q512::BlockSubsidy(262'799, launch) == 25 * q512::COIN);
+    Q512_REQUIRE(q512::BlockSubsidy(262'800, launch) == 20 * q512::COIN);
+    Q512_REQUIRE(q512::BlockSubsidy(100'000'000, launch) == q512::COIN);
+
+    const q512::Block launch_genesis = q512::BuildGenesisBlock(launch);
+    Q512_REQUIRE(q512::BlockHashOf(launch_genesis) == launch.genesis_hash);
+    Q512_REQUIRE(q512::CheckProofOfWork(launch_genesis.header));
+
+    /* The frozen nonce needs more than 32 bits: it must survive header
+       serialization, hashing and validation as a full 64-bit field. */
+    Q512_REQUIRE(launch.genesis_nonce > 0xffffffffULL);
+    Q512_REQUIRE(launch_genesis.header.nonce == launch.genesis_nonce);
+    {
+        const q512::Bytes header_bytes =
+            q512::SerializeBlockHeader(launch_genesis.header);
+        std::size_t header_offset = 0;
+        q512::BlockHeader decoded_header;
+        Q512_REQUIRE(q512::DeserializeBlockHeader(
+            header_bytes, header_offset, decoded_header));
+        Q512_REQUIRE(decoded_header.nonce == launch.genesis_nonce);
+        Q512_REQUIRE(q512::SerializeBlockHeader(decoded_header) == header_bytes);
+    }
+    const auto& coinbase = launch_genesis.transactions.front();
+    Q512_REQUIRE(coinbase.outputs.size() == 2);
+    Q512_REQUIRE(coinbase.outputs[0].value == 0);
+    Q512_REQUIRE(coinbase.outputs[0].script == q512::Bytes{0x51});
+    Q512_REQUIRE(coinbase.outputs[1].value == 0);
+    q512::Bytes message{q512::GENESIS_MESSAGE_MARKER};
+    message.insert(message.end(),
+        q512::LAUNCH_GENESIS_MESSAGE.begin(),
+        q512::LAUNCH_GENESIS_MESSAGE.end());
+    Q512_REQUIRE(coinbase.outputs[1].script == message);
+    Q512_REQUIRE(q512::ValidateCoinbaseTransaction(coinbase, 0));
+
+    /* Message outputs must be worthless, marked, and never look like an
+       ownership commitment; none are allowed after genesis. */
+    auto bad = coinbase;
+    bad.outputs[1].value = 1;
+    Q512_REQUIRE(!q512::ValidateCoinbaseTransaction(bad, 0));
+    bad = coinbase;
+    bad.outputs[1].script.resize(q512::LEGACY_OWNER_COMMITMENT_SIZE);
+    Q512_REQUIRE(!q512::ValidateCoinbaseTransaction(bad, 0));
+    bad = coinbase;
+    bad.outputs[1].script[0] = 0x52;
+    Q512_REQUIRE(!q512::ValidateCoinbaseTransaction(bad, 0));
+    bad = coinbase;
+    bad.fee = 1;
+    Q512_REQUIRE(!q512::ValidateCoinbaseTransaction(bad, 1));
+
+    /* A fresh launch-mainnet node refuses the devtest genesis and any
+       devtest block, and keeps its own genesis as the only block. */
+    const q512::Block devtest_genesis = q512::BuildGenesisBlock(devtest);
+    Q512_REQUIRE(q512::BlockHashOf(devtest_genesis) == devtest.genesis_hash);
+
+    q512::ChainState rejected_genesis(launch);
+    Q512_REQUIRE(!rejected_genesis.InitializeGenesis(devtest_genesis));
+
+    q512::ChainState devtest_chain(devtest);
+    Q512_REQUIRE(devtest_chain.InitializeGenesis(devtest_genesis));
+    std::vector<q512::Block> branch{devtest_genesis};
+    const q512::Block devtest_block = MineBranchBlock(
+        branch, devtest.genesis_timestamp + devtest.target_spacing, 0x31, devtest);
+    Q512_REQUIRE(devtest_chain.AddBlockDetailed(devtest_block).IsValid());
+    Q512_REQUIRE(devtest_chain.Height() == 1);
+
+    q512::ChainState launch_chain(launch);
+    Q512_REQUIRE(launch_chain.InitializeGenesis(launch_genesis));
+    Q512_REQUIRE(!launch_chain.AddBlockDetailed(devtest_block).IsValid());
+    Q512_REQUIRE(!launch_chain.AddBlockDetailed(devtest_genesis).IsValid());
+    Q512_REQUIRE(launch_chain.Height() == 0);
+    Q512_REQUIRE(launch_chain.Tip() == launch.genesis_hash);
+    Q512_REQUIRE(!launch_chain.HasBlock(q512::BlockHashOf(devtest_block)));
+    Q512_REQUIRE(!launch_chain.HasBlock(devtest.genesis_hash));
+}
+
 } // namespace
+
 
 int main()
 {
@@ -433,5 +553,6 @@ int main()
     TestLaunchAndDeploymentPolicies();
     TestPermanentLegacyOwnershipFormat();
     TestAsertBranchReorgAndRecovery();
+    TestLaunchMainnetRejectsDevtestChain();
     return 0;
 }

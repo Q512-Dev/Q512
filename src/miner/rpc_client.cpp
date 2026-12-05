@@ -166,9 +166,11 @@ RpcCallResult RpcClient::CallDetailed(const std::string& request, std::string& r
     const auto deadline = std::chrono::steady_clock::now() +
         std::chrono::milliseconds(timeout_milliseconds_);
     while (response.size() <= MAX_RESPONSE) {
+        /* The whole request is already on the wire: from here on a cancel,
+           timeout or early close means the outcome is unknown, never "not sent". */
         if (Cancelled(cancel_)) {
             net::Close(fd);
-            return response.empty() ? RpcCallResult::NotSent : RpcCallResult::Uncertain;
+            return RpcCallResult::Uncertain;
         }
         const auto now = std::chrono::steady_clock::now();
         if (now >= deadline) {
@@ -182,7 +184,7 @@ RpcCallResult RpcClient::CallDetailed(const std::string& request, std::string& r
         }
         if (!WaitReady(fd, POLLIN, static_cast<int>(left), cancel_)) {
             net::Close(fd);
-            return response.empty() ? RpcCallResult::NotSent : RpcCallResult::Uncertain;
+            return RpcCallResult::Uncertain;
         }
         const ssize_t received = net::Recv(fd, buffer.data(), buffer.size(), 0);
         if (received == 0) break;

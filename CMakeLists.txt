@@ -29,6 +29,18 @@ option(
     OFF
 )
 
+# The unit and integration suite mines blocks on the trivial development
+# chain, so it builds only in devtest configurations. A production
+# configuration with tests enabled still gets the production smoke tests.
+set(Q512_BUILD_TEST_SUITE OFF)
+if(Q512_BUILD_TESTS AND Q512_ENABLE_PROVISIONAL_MAINNET)
+    set(Q512_BUILD_TEST_SUITE ON)
+elseif(Q512_BUILD_TESTS)
+    message(STATUS "Q512: production mainnet configuration; building only the "
+        "production smoke tests. Configure with "
+        "-DQ512_ENABLE_PROVISIONAL_MAINNET=ON for the full test suite.")
+endif()
+
 add_library(q512_core STATIC
     src/core/types.cpp
     src/core/serialize.cpp
@@ -105,7 +117,7 @@ else()
         Q512_ENABLE_PROVISIONAL_MAINNET=0)
 endif()
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     enable_testing()
 
     add_executable(q512_core_tests tests/unit/core_tests.cpp)
@@ -216,7 +228,7 @@ endif()
 add_executable(q512d src/node/main.cpp)
 target_link_libraries(q512d PRIVATE q512_core)
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_live_encrypted_ai_payload_tests
         tests/integration/live_encrypted_ai_payload_tests.cpp
         src/miner/miner.cpp
@@ -228,6 +240,11 @@ if(Q512_BUILD_TESTS)
     set_tests_properties(q512_live_encrypted_ai_payload_tests PROPERTIES
         LABELS "integration;crypto")
 endif()
+
+# Reproduces the launch genesis nonce search; not installed or packaged.
+add_executable(q512-genesis-miner EXCLUDE_FROM_ALL
+    contrib/genesis/mine_genesis.cpp)
+target_link_libraries(q512-genesis-miner PRIVATE q512_core)
 
 add_executable(q512-miner
     src/miner/main.cpp
@@ -264,7 +281,7 @@ if(WIN32)
     target_link_libraries(q512-reference-miner PRIVATE ws2_32)
 endif()
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_sharechain_tests
         tests/unit/sharechain_tests.cpp
         src/pool/share_target.cpp
@@ -302,7 +319,7 @@ if(Q512_BUILD_TESTS)
         LABELS "integration;mining;p2q512")
 endif()
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_randomx_scaling_measurement
         tests/tools/randomx_scaling_measurement.cpp)
     target_link_libraries(q512_randomx_scaling_measurement PRIVATE q512_core)
@@ -323,7 +340,7 @@ if(Q512_ENABLE_AGENT_SAFE)
     target_link_libraries(q512-wallet-agent PRIVATE q512_core)
 endif()
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_miner_tests
         tests/unit/miner_tests.cpp
         src/miner/miner.cpp)
@@ -332,12 +349,22 @@ if(Q512_BUILD_TESTS)
 endif()
 
 if(Q512_BUILD_TESTS AND NOT Q512_ENABLE_PROVISIONAL_MAINNET)
+    enable_testing()
     add_test(
         NAME q512_production_help_tests
         COMMAND ${CMAKE_COMMAND}
             -DQ512D=$<TARGET_FILE:q512d>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/production_help_test.cmake
     )
+    add_test(
+        NAME q512_production_launch_tests
+        COMMAND ${CMAKE_COMMAND}
+            -DQ512D=$<TARGET_FILE:q512d>
+            -DDATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/production-launch-test-data
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/production_launch_test.cmake
+    )
+    set_tests_properties(q512_production_help_tests q512_production_launch_tests
+        PROPERTIES LABELS "fast;normal;checkpoint")
 endif()
 
 add_executable(q512_node_db_tests tests/unit/node_db_tests.cpp)
@@ -491,7 +518,7 @@ add_executable(q512_agent_safe_ipc_client_tests tests/unit/agent_safe_ipc_client
 target_link_libraries(q512_agent_safe_ipc_client_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_ipc_client_tests COMMAND q512_agent_safe_ipc_client_tests)
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     function(q512_label_tests labels)
         foreach(test_name IN LISTS ARGN)
             set_tests_properties(${test_name} PROPERTIES LABELS "${labels}")
@@ -565,11 +592,6 @@ if(Q512_BUILD_TESTS)
         q512_p2p_soak_ipv6_tests
     )
 
-    if(NOT Q512_ENABLE_PROVISIONAL_MAINNET)
-        q512_label_tests("fast;normal;checkpoint"
-            q512_production_help_tests
-        )
-    endif()
 endif()
 
 if(Q512_BUILD_GUI)
@@ -595,7 +617,7 @@ if(Q512_BUILD_GUI)
 
     set_target_properties(q512_gui PROPERTIES OUTPUT_NAME q512-qt AUTOMOC ON)
 
-    if(Q512_BUILD_TESTS)
+    if(Q512_BUILD_TEST_SUITE)
         add_executable(q512_wallet_agent_bridge_tests
             tests/unit/wallet_agent_bridge_tests.cpp
             src/gui/wallet_agent_bridge.cpp
@@ -688,7 +710,7 @@ if(Q512_BUILD_WALLET_GUI)
     endif()
 endif()
 
-if(Q512_BUILD_TESTS)
+if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_wallet_gui_logic_tests
         tests/unit/wallet_gui_logic_tests.cpp
         ${Q512_WALLET_GUI_LOGIC_SOURCES})
