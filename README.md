@@ -54,6 +54,8 @@ Get-FileHash .\q512-win64-<commit>.zip -Algorithm SHA256   # Windows; compare wi
 
 See [`docs/Q512_PARAMETERS.md`](docs/Q512_PARAMETERS.md) for network constants,
 and `docs/` for consensus, post-quantum design, and testing notes.
+A short whitepaper is at [`docs/whitepaper.pdf`](docs/whitepaper.pdf)
+([source](docs/whitepaper.md)) and at <https://q512.dev/whitepaper.pdf>.
 
 ## Components
 
