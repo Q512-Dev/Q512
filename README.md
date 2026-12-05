@@ -11,9 +11,46 @@ carry up to **512 bytes of encrypted cargo** in any format.
   permanent 1 Q512 tail. No premine.
 - **Ticker:** Q512. Addresses are Bech32 with the `q5` prefix.
 
-> Status: pre-launch. The mainnet genesis is frozen (see
-> [`docs/LAUNCH_CONSENSUS.md`](docs/LAUNCH_CONSENSUS.md)); the network has not
-> launched yet. Testnet and regtest keep development genesis blocks.
+> Status: **mainnet launch, release v1.0.0.** Fair launch: no premine, no
+> developer reward, no warm-up (block 1 pays the full 25 Q512). Testnet and
+> regtest keep development genesis blocks.
+
+## Mainnet genesis
+
+| | |
+|---|---|
+| Genesis hash | `442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338` |
+| Timestamp | `1796400133` (2026-12-04 16:02:13 UTC) |
+| Nonce | `8012189769` |
+| Bits | `0x1e011e54` (about 15,000,000 hashes per block, sized for 125 kH/s at 120 s) |
+| Merkle root | `7616bb1a1c46037d774fc7f05643a75ec16de1d1177fbc8c224a2700e092a772` |
+| Message | `nsa.gov 02/Dec/2026 NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems` |
+
+Your node prints `computed genesis=` / `expected genesis=` at first start; both
+must show the hash above (`q512d --version` prints it too). To verify the
+genesis proof of work yourself, build the helper and run it at the published
+nonce; it prints the merkle root, proof-of-work hash and genesis hash:
+
+```sh
+cmake --build build --target q512-genesis-miner
+build/q512-genesis-miner 1796400133 1 8012189769
+```
+
+The same tool (`contrib/genesis/mine_genesis.cpp`) is how the nonce was found.
+Derivation and every parameter: [`docs/LAUNCH_CONSENSUS.md`](docs/LAUNCH_CONSENSUS.md).
+
+## Download and verify
+
+Download the archive for your system from the
+[Releases page](https://github.com/Q512-Dev/Q512/releases/latest) together with `SHA256SUMS.txt`, then check it
+before running anything:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS.txt     # Linux
+```
+```powershell
+Get-FileHash .\q512-win64-<commit>.zip -Algorithm SHA256   # Windows; compare with SHA256SUMS.txt
+```
 
 See [`docs/Q512_PARAMETERS.md`](docs/Q512_PARAMETERS.md) for network constants,
 and `docs/` for consensus, post-quantum design, and testing notes.
@@ -39,8 +76,8 @@ Release downloads are `q512-win64-<commit>.zip` (Windows 10/11 x64) and
 `start-node` / `start-miner` scripts and a full `README-WINDOWS.txt` or
 `README-LINUX.txt`. A `-devtest` archive is a disposable test chain only.
 
-**The repository and the packages contain no peer addresses.** The public
-node addresses are published only in the launch announcement thread. Nothing
+**The repository and the packages contain no peer addresses.** Add nodes
+from the launch announcement thread (step 2). Nothing
 creates a wallet or picks a payout for you in the release packages.
 
 ### 1. Create your wallet
@@ -120,10 +157,10 @@ cmake -S liboqs -B liboqs/build -GNinja -DOQS_BUILD_ONLY_LIB=ON -DBUILD_SHARED_L
 sudo ninja -C liboqs/build install
 
 # Q512
-git clone --recurse-submodules <repository-url> q512 && cd q512
+git clone --recurse-submodules https://github.com/Q512-Dev/Q512 q512 && cd q512
 cmake -S . -B build -GNinja -DCMAKE_BUILD_TYPE=Release -DQ512_BUILD_GUI=ON
 cmake --build build
-ctest --test-dir build -L normal --output-on-failure
+ctest --test-dir build --output-on-failure   # production smoke tests; the full suite needs the devtest build below
 ```
 
 The wallet window is built with `-DQ512_BUILD_WALLET_GUI=ON` and needs SDL2
