@@ -76,9 +76,11 @@ Release downloads are `q512-win64-<commit>.zip` (Windows 10/11 x64) and
 `start-node` / `start-miner` scripts and a full `README-WINDOWS.txt` or
 `README-LINUX.txt`. A `-devtest` archive is a disposable test chain only.
 
-**The repository and the packages contain no peer addresses.** Add nodes
-from the launch announcement thread (step 2). Nothing
-creates a wallet or picks a payout for you in the release packages.
+**The node dials one built-in seed, 167.99.161.89:51212**, and keeps it as
+a persistent peer. Add more nodes from the launch announcement thread
+(step 2) so you do not rely on a single seed. Use `seeds=0` in `q512.conf`
+or `--no-seeds` to skip the seed. Nothing creates a wallet or picks a payout
+for you in the release packages.
 
 ### 1. Create your wallet
 

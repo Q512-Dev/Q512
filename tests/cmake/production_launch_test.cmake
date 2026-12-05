@@ -3,7 +3,7 @@
 file(REMOVE_RECURSE "${DATA_DIR}")
 file(MAKE_DIRECTORY "${DATA_DIR}")
 execute_process(
-    COMMAND "${Q512D}" --data-dir=${DATA_DIR} --p2p-port=59212 --rpc-port=59213
+    COMMAND "${Q512D}" --no-seeds --data-dir=${DATA_DIR} --p2p-port=59212 --rpc-port=59213
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output
     ERROR_VARIABLE error

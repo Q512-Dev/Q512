@@ -8,12 +8,13 @@
 namespace q512 {
 
 /*
- * Hardcoded mainnet seeds. Deliberately empty: the source tree ships no
- * peer addresses or DNS names. Operators add peers with addnode= in
- * q512.conf from the launch announcement.
+ * Hardcoded mainnet seed: the launch seed node only. Production nodes dial
+ * it as a persistent peer in addition to any addnode= lines, unless started
+ * with --connect, --no-seeds or seeds=0. More peers come from addnode= and
+ * address gossip.
  */
 inline const NetworkEndpoint kMainnetSeeds[] = {
-    /* e.g. NetworkEndpoint{"seed.example", 51212}, */
+    NetworkEndpoint{"167.99.161.89", 51212},
 };
 
 inline std::vector<NetworkEndpoint> DefaultMainnetSeeds()
