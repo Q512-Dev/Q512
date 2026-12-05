@@ -341,7 +341,7 @@
           <li>No warm-up</li>
         </ul>
         <p>Block 1 pays the full 25 Q512 to whoever mines it. Every coin is mined.</p>
-        <p>The chain is built on CNSA 2.0 algorithms. Transactions are authorized with ML-DSA-87. Each transaction can carry up to 512 bytes of encrypted cargo, sealed to the recipient with ML-KEM-1024. Proof of work is <strong>QuantumX</strong>, a RandomX-based CPU algorithm with its own Q512 network key. Difficulty adjusts every block with ASERT (1 hour half-life).</p>
+        <p>The chain is built on CNSA 2.0 algorithms. Transactions are authorized with ML-DSA-87. Each transaction can carry up to 512 bytes of encrypted cargo, sealed to the recipient with ML-KEM-1024. Proof of work is <strong>QuantumX</strong> (a RandomX fork with a Q512-specific key). Stock RandomX/Monero miners (for example XMRig) are not compatible; mine with the bundled q512 miner. Difficulty adjusts every block with ASERT (1 hour half-life).</p>
         <p><strong>Mainnet is live.</strong> The genesis block is below; verify it yourself.</p>
 
         <h3>Why now</h3>
@@ -357,7 +357,7 @@
         <table class="specs">
           <tbody>
             <tr><th>Ticker</th><td>Q512</td></tr>
-            <tr><th>Proof of work</th><td>QuantumX (RandomX-based, CPU)</td></tr>
+            <tr><th>Proof of work</th><td>QuantumX (a RandomX fork with a Q512-specific key)</td></tr>
             <tr><th>Difficulty</th><td>ASERT, adjusted every block, 1 hour half-life</td></tr>
             <tr><th>Signatures</th><td>ML-DSA-87</td></tr>
             <tr><th>Cargo</th><td>Encrypted only, ML-KEM-1024, up to 512 bytes per transaction; only the recipient can read it</td></tr>
@@ -427,7 +427,7 @@ addnode=167.99.161.89:51212</code></pre>
             <p>The repository and the packages contain no peer addresses, so you add them yourself. If the node is already running, you can add the peer without a restart: in the wallet window use Network &amp; peers &gt; Add peer, or in the console run <code>addnode node=167.99.161.89:51212</code>. Command line: <code>q512d --addnode=167.99.161.89:51212</code>. Open TCP 51212 in your firewall if you want inbound peers; RPC listens on 127.0.0.1:51213 only.</p>
           </li>
           <li>
-            <p>Mine: in the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
+            <p>Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (<code>q512-miner</code> or the Mining page in <code>q512-gui</code>). In the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
             <pre><code>q512-miner --rpc-port=51213 --threads=8 --priority=belownormal --payout-address=q51...</code></pre>
             <p>At launch mining is solo only. Mined coins become spendable after 100 blocks.</p>
           </li>
