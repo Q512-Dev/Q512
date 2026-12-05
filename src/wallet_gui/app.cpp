@@ -125,6 +125,37 @@ void App::Toast(const std::string& text, bool error)
     toasts_.push_back({text, error, Now() + (error ? 7.0 : 4.0)});
 }
 
+// The wallet path in gui.conf is stored relative to the program folder when
+// the file is inside it, so moving or copying the whole folder (another
+// drive, a USB stick) keeps pointing at the moved wallet.
+std::string App::PortableWalletPref(const std::string& path) const
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path base = fs::weakly_canonical(fs::path(dir_), ec);
+    const fs::path full = fs::weakly_canonical(fs::path(path), ec);
+    if (!base.empty() && !full.empty()) {
+        const fs::path rel = full.lexically_relative(base);
+        if (!rel.empty() && *rel.begin() != "..") return rel.generic_string();
+    }
+    return path;
+}
+
+std::string App::ResolveWalletPref(const std::string& value) const
+{
+    namespace fs = std::filesystem;
+    if (value.empty()) return value;
+    const fs::path stored = fs::path(value);
+    if (stored.is_relative()) return (fs::path(dir_) / stored).string();
+    // Older versions saved an absolute path; if the folder was moved, fall
+    // back to the same file name next to the program.
+    if (!FileExists(value)) {
+        const std::string local = (fs::path(dir_) / stored.filename()).string();
+        if (FileExists(local)) return local;
+    }
+    return value;
+}
+
 // gui.conf lives next to the program; the node's q512.conf is never used
 // for window settings because q512d rejects unknown keys.
 void App::LoadPrefs()
@@ -142,7 +173,8 @@ void App::LoadPrefs()
         else if (key == "threads") threads_ = std::clamp(std::atoi(value.c_str()), 1, static_cast<int>(LogicalCpuCount()));
         else if (key == "priority") { for (int i = 0; i < 3; ++i) if (value == PRIORITY_NAMES[i]) priority_ = i; }
         else if (key == "autostart_node") autostart_node_ = value != "0";
-        else if (key == "wallet") wallet_path_ = value;
+        else if (key == "wallet") wallet_path_ = ResolveWalletPref(value);
+        else if (key == "upnp") upnp_ = value == "1";
     }
 }
 
@@ -153,7 +185,8 @@ void App::SavePrefs()
     text += "threads=" + std::to_string(threads_) + "\n";
     text += "priority=" + std::string(PRIORITY_NAMES[priority_]) + "\n";
     text += "autostart_node=" + std::string(autostart_node_ ? "1" : "0") + "\n";
-    text += "wallet=" + wallet_path_ + "\n";
+    text += "wallet=" + PortableWalletPref(wallet_path_) + "\n";
+    text += "upnp=" + std::string(upnp_ ? "1" : "0") + "\n";
     WriteWholeFile(JoinPath(dir_, "gui.conf"), std::vector<std::uint8_t>(text.begin(), text.end()));
 }
 
@@ -189,11 +222,12 @@ void App::StartNode()
     args.push_back("--development-allow-provisional-mainnet");
 #endif
     if (conf_.exists) args.push_back("--conf=q512.conf");
+    if (upnp_) args.push_back("--upnp");
     std::string error;
     if (!node_.Start(exe, args, dir_, error)) { node_error_ = error; return; }
     node_started_by_us_ = true;
     node_error_.clear();
-    PushLog(node_log_, "[gui] started " + std::string(NODE_EXE) + (DEVTEST ? " --development-allow-provisional-mainnet" : "") + (conf_.exists ? " --conf=q512.conf" : ""));
+    PushLog(node_log_, "[gui] started " + std::string(NODE_EXE) + (DEVTEST ? " --development-allow-provisional-mainnet" : "") + (conf_.exists ? " --conf=q512.conf" : "") + (upnp_ ? " --upnp" : ""));
 }
 
 void App::StopNode()
@@ -1207,6 +1241,39 @@ void App::DrawNetwork()
     ImGui::EndDisabled();
     ImGui::Checkbox("Also save to q512.conf so it is used after a restart", &peer_save_);
     if (!peer_message_.empty()) { ImGui::PushTextWrapPos(0); ImGui::TextColored(theme::Muted, "%s", peer_message_.c_str()); ImGui::PopTextWrapPos(); }
+    theme::EndCard();
+    ImGui::Dummy(ImVec2(0, 4 * scale_));
+    theme::BeginCard("publicnode", ImVec2(left, 136 * scale_));
+    theme::Caption(fonts_, "PUBLIC NODE (OPTIONAL)");
+    if (ImGui::Checkbox("Ask my router to open port 51212 (UPnP)", &upnp_)) {
+        SavePrefs();
+        const std::uint16_t port = conf_.rpcport;
+        const bool enable = upnp_;
+        if (status_.online) {
+            Run([=, this]() -> std::function<void()> {
+                miner::RpcClient rpc("127.0.0.1", port, 15000);
+                std::string response;
+                const bool called = rpc.Call(std::string("{\"method\":\"setupnp\",\"enable\":") + (enable ? "true" : "false") + "}", response);
+                std::string message;
+                if (!called) message = "The node did not answer; the setting applies the next time the node starts.";
+                else if (response.find("\"error\"") != std::string::npos)
+                    message = JsonField(response, "error") == "method-not-found" ? "This node is too old for UPnP." : "The node said: " + JsonField(response, "error");
+                else if (JsonField(response, "supported") == "false") message = "This build has no UPnP support; forward the port by hand (see README).";
+                else message = enable ? "Asking the router..." : "Port mapping removed.";
+                return [this, message] { upnp_message_ = message; poller_.Poke(); };
+            });
+        }
+        else {
+            upnp_message_ = "Saved; applies when the node starts.";
+        }
+    }
+    ImGui::PushFont(fonts_.small);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(theme::Faint, "Off by default. Lets other nodes connect to you. Your IP becomes visible to the network.");
+    if (!status_.upnp.empty()) ImGui::TextColored(theme::Muted, "Router: %s", status_.upnp.c_str());
+    if (!upnp_message_.empty()) ImGui::TextColored(theme::Muted, "%s", upnp_message_.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::PopFont();
     theme::EndCard();
     ImGui::Dummy(ImVec2(0, 4 * scale_));
     theme::BeginCard("peers", ImVec2(left, 0));

@@ -66,6 +66,7 @@ add_library(q512_core STATIC
     src/node/endpoint.cpp
     src/node/sync.cpp
     src/node/p2p.cpp
+    src/node/upnp.cpp
     src/node/rpc.cpp
     src/wallet/wallet.cpp
 )
@@ -108,6 +109,29 @@ if(WIN32)
     target_compile_definitions(q512_core PUBLIC _WIN32_WINNT=0x0A00 WINVER=0x0A00)
     target_link_libraries(q512_core PUBLIC ws2_32 advapi32 crypt32 bcrypt)
 endif()
+
+# Optional UPnP port mapping (opt-in at runtime, off by default). Uses a
+# static miniupnpc when one is found in the dependency prefix; otherwise
+# the node builds without it and the UPnP setting is a logged no-op.
+option(Q512_ENABLE_UPNP "Link miniupnpc for the opt-in UPnP port mapping" ON)
+set(Q512_HAVE_MINIUPNPC 0)
+if(Q512_ENABLE_UPNP)
+    find_path(MINIUPNPC_INCLUDE_DIR NAMES miniupnpc/miniupnpc.h)
+    find_library(MINIUPNPC_LIBRARY NAMES libminiupnpc.a miniupnpc)
+    if(MINIUPNPC_INCLUDE_DIR AND MINIUPNPC_LIBRARY)
+        set(Q512_HAVE_MINIUPNPC 1)
+        target_include_directories(q512_core PRIVATE ${MINIUPNPC_INCLUDE_DIR})
+        target_link_libraries(q512_core PUBLIC ${MINIUPNPC_LIBRARY})
+        target_compile_definitions(q512_core PRIVATE MINIUPNP_STATICLIB)
+        if(WIN32)
+            target_link_libraries(q512_core PUBLIC iphlpapi ws2_32)
+        endif()
+        message(STATUS "UPnP: using miniupnpc ${MINIUPNPC_LIBRARY}")
+    else()
+        message(STATUS "UPnP: miniupnpc not found; building without UPnP")
+    endif()
+endif()
+target_compile_definitions(q512_core PRIVATE Q512_HAVE_MINIUPNPC=${Q512_HAVE_MINIUPNPC})
 
 if(Q512_ENABLE_PROVISIONAL_MAINNET)
     target_compile_definitions(q512_core PUBLIC

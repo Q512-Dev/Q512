@@ -11,6 +11,7 @@
 #include "node/p2p.hpp"
 #include "node/rpc.hpp"
 #include "node/seeds.hpp"
+#include "node/upnp.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -43,6 +44,7 @@ struct Config
     bool conf_explicit{false};
     bool use_seeds{true};            // --no-seeds / seeds=0 skip the built-in seed list
     bool mine_without_peers{false};  // --mine-without-peers / minewithoutpeers=1
+    bool upnp{false};                // --upnp / upnp=1: opt-in router port mapping
 #if Q512_ENABLE_PROVISIONAL_MAINNET
     bool allow_provisional_mainnet{false};
 #endif
@@ -90,6 +92,7 @@ bool ParseArguments(
                 << "  --conf=PATH   (default: q512.conf inside the data directory)\n"
                 << "  --no-seeds    do not dial the built-in seed node(s)\n"
                 << "  --mine-without-peers   let getblocktemplate serve work with no peers\n"
+                << "  --upnp        ask the router (UPnP) to forward the P2P port; off by default\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                 << "  --development-allow-provisional-mainnet\n"
 #endif
@@ -230,6 +233,11 @@ bool ParseArguments(
             continue;
         }
 
+        if (argument == "--upnp") {
+            config.upnp = true;
+            continue;
+        }
+
         if (argument == "--mine-without-peers") {
             config.mine_without_peers = true;
             continue;
@@ -320,6 +328,9 @@ bool LoadConfFile(Config& config)
         }
         else if (key == "seeds") {
             config.use_seeds = !(value == "0" || value == "false" || value == "no");
+        }
+        else if (key == "upnp") {
+            config.upnp = value == "1" || value == "true" || value == "yes";
         }
         else if (key == "minewithoutpeers") {
             config.mine_without_peers = value == "1" || value == "true" || value == "yes";
@@ -661,6 +672,12 @@ int main(
         chain_mutex,
         p2p,
         mempool);
+    q512::UPnPManager upnp(config.p2p_port);
+    rpc.SetUPnPManager(&upnp);
+    if (config.upnp) {
+        upnp.SetEnabled(true);
+    }
+
     *tip_notify = [&rpc](const q512::BlockHash& tip, std::uint64_t height) {
         rpc.NotifyTipChanged(tip, height);
     };

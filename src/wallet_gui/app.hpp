@@ -71,6 +71,8 @@ private:
     void Toast(const std::string& text, bool error = false);
     void LoadPrefs();
     void SavePrefs();
+    std::string PortableWalletPref(const std::string& path) const;
+    std::string ResolveWalletPref(const std::string& value) const;
     std::string SyncText(float& progress, bool& synced) const;
 
     Fonts fonts_;
@@ -137,6 +139,8 @@ private:
     // network
     char peer_input_[160]{};
     bool peer_save_{true};
+    bool upnp_{false};            // opt-in router port mapping (gui.conf upnp=1)
+    std::string upnp_message_;
     std::string peer_message_;
 
     // console

@@ -79,6 +79,7 @@ struct NodeStatus
     std::uint64_t peer_height{0};
     std::uint64_t behind{0};
     std::string sync_status;
+    std::string upnp;             // node's UPnP status ("" for older nodes)
     std::uint32_t bits{0};
     std::uint64_t mempool{0};
     bool wallet_ok{false};

@@ -129,8 +129,17 @@ your firewall for inbound peers. RPC listens on 127.0.0.1:51213 only.
 
 ### Run a public node (open port 51212)
 
-The node never opens ports by itself (no UPnP). You only need this to accept
-inbound peers. Outbound connections, syncing and mining work without it.
+You only need this to accept inbound peers. Outbound connections, syncing
+and mining work without it.
+
+**Automatic (UPnP, off by default):** in the wallet window, tick **Network &
+peers > Ask my router to open port 51212 (UPnP)**, or put `upnp=1` in
+`q512.conf` (`--upnp` on the command line). The card shows what the router
+answered. Many routers have UPnP turned off, and it cannot help behind a
+carrier NAT (CGNAT); then use the manual steps below. You still need the
+firewall rule in step 2.
+
+**Manual:**
 
 1. **Router:** forward TCP port 51212 to the LAN IP of the machine running
    `q512d` (look for "Port forwarding" or "Virtual server" in the router's
@@ -144,6 +153,43 @@ inbound peers. Outbound connections, syncing and mining work without it.
 
 Privacy: anyone can see a public node's IP address, so use a VPS if you do
 not want to show your home IP.
+
+### Your wallet file and the one-folder layout
+
+Q512 does not use `%APPDATA%` or `~/.q512` like Bitcoin's `wallet.dat`.
+Everything lives in the folder you extracted (`q512-win64-<commit>\` or
+`q512-linux64-<commit>/`):
+
+| What | Where (inside the extracted folder) |
+| --- | --- |
+| Programs | `q512-gui`, `q512d`, `q512-miner`, `q512-wallet` (`.exe` on Windows) |
+| Node settings | `q512.conf` |
+| Window settings | `gui.conf` (written by `q512-gui`) |
+| Chain data | `data/` (`datadir=data` in `q512.conf`) |
+| **Wallet** | **`my.q5w`** (top level of the folder, next to `q512-gui`) |
+
+`my.q5w` is the default name used by **Create wallet** in the wallet window
+and by `q512-wallet create --wallet=my.q5w`; if you chose another name or
+path, the wallet window remembers it in `gui.conf` (`wallet=`).
+
+- **Encrypted:** the file is encrypted with your password (scrypt +
+  AES-256-GCM). Without the password it cannot be opened, and there is **no
+  password recovery**.
+- **No seed phrase, no export:** Q512 has no 12/24-word recovery phrase and
+  no separate key export. The file itself is your key. **Back up `my.q5w`
+  and write down its password.** A copy of the file is a full backup; make a
+  new copy after you send coins so the backup also has your send history
+  (coins received later are found again from the chain).
+- **Portable:** moving or copying the whole folder (another drive, a USB
+  stick) takes the programs, settings, chain data and wallet with it. Stop
+  the wallet window and node first, then copy the folder.
+- **Never share `my.q5w`.** Anyone with the file who learns or guesses the
+  password can spend your coins.
+- **One copy at a time for spending.** Mining to the same `q51...` address
+  on several machines is fine (the miner only needs the address). But do not
+  send from two copies of the same wallet at the same time: both may pick the
+  same coins, the network accepts only one transaction, and each copy keeps
+  its own send history.
 
 ### 4. Mine to your own payout
 

@@ -318,6 +318,7 @@ void StatusPoller::PollOnce()
             next.peer_height = ToU64(JsonField(response, "peerheight"));
             next.behind = ToU64(JsonField(response, "behind"));
             next.sync_status = JsonField(response, "syncstatus");
+            next.upnp = JsonField(response, "upnp");
         }
     }
     if (rpc.Call("{\"method\":\"getpeerinfo\"}", response)) {

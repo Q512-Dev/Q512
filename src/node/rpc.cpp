@@ -1198,6 +1198,10 @@ std::string RPCServer::HandleRequest(
             return AddNode(request);
         }
 
+        if (method == "setupnp") {
+            return SetUPnP(request);
+        }
+
         return JsonError(
             "method-not-found");
     }
@@ -1264,6 +1268,8 @@ std::string RPCServer::GetBlockchainInfo()
         "\"connections\":" +
         std::to_string(connections) +
         "," + SyncStatusJson(sync) +
+        ",\"upnp\":\"" +
+        EscapeJson(upnp_ ? upnp_->Status() : std::string("off")) + "\"" +
         "}");
 }
 
@@ -1293,6 +1299,22 @@ std::string RPCServer::AddNode(
         "\",\"connected\":" +
         (connected ? "true" : "false") +
         "}");
+}
+
+std::string RPCServer::SetUPnP(
+    const std::string& request)
+{
+    if (upnp_ == nullptr) {
+        return JsonError("upnp-not-available");
+    }
+    const bool enable =
+        request.find("\"enable\":true") != std::string::npos ||
+        request.find("\"enable\": true") != std::string::npos;
+    upnp_->SetEnabled(enable);
+    return JsonOk(
+        std::string("{\"enabled\":") + (enable ? "true" : "false") +
+        ",\"supported\":" + (UPnPAvailable() ? "true" : "false") +
+        ",\"status\":\"" + EscapeJson(upnp_->Status()) + "\"}");
 }
 
 std::string RPCServer::GetBlock(

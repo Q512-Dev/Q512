@@ -17,6 +17,8 @@
 #include "node/mempool.hpp"
 #include "node/p2p.hpp"
 
+#include "node/upnp.hpp"
+
 namespace q512 {
 
 struct RPCTransportLimits
@@ -53,6 +55,9 @@ public:
     /* Wake miners waiting in waitfornewblock; call after the active tip moves.
        The two-argument form does not lock chain_mutex_, so it is safe from a
        P2P accept callback that already holds that mutex. */
+    /* Optional UPnP manager behind the setupnp RPC (may stay null). */
+    void SetUPnPManager(UPnPManager* upnp) { upnp_ = upnp; }
+
     void NotifyTipChanged();
     void NotifyTipChanged(
         const BlockHash& tip,
@@ -117,6 +122,11 @@ private:
 
     std::string AddNode(
         const std::string& request);
+
+    std::string SetUPnP(
+        const std::string& request);
+
+    UPnPManager* upnp_{nullptr};
 
     NodeDB& db_;
     ChainState& chain_;
