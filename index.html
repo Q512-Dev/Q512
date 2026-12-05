@@ -392,22 +392,22 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
 
       <section id="download">
         <h2>Downloads</h2>
-        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0">v1.0.0</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512.conf and the start scripts.</p>
+        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1">v1.0.1</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512.conf and the start scripts.</p>
         <div class="downloads">
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/q512-win64-37b415f.zip">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.1/q512-win64-9d14d23.zip">
             Windows 10/11 x64
-            <span class="sub">q512-win64-37b415f.zip</span>
+            <span class="sub">q512-win64-9d14d23.zip</span>
           </a>
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/q512-linux64-37b415f.tar.gz">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.1/q512-linux64-9d14d23.tar.gz">
             Linux x86_64
-            <span class="sub">q512-linux64-37b415f.tar.gz · needs an X11 display for the wallet window</span>
+            <span class="sub">q512-linux64-9d14d23.tar.gz · needs an X11 display for the wallet window</span>
           </a>
         </div>
-        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.1/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
         <div class="sums">
           <p class="label">SHA256 (check before you run anything):</p>
-          <pre><code>cf911bd46bd4faaf5df1778833a84c99a4ddd0e08345aa98b9522665a3a8d5b9  q512-win64-37b415f.zip
-1b0ed718e51d1b12e6c224c9bfe6928a18dec6df8ec134ec8b1b16acd735b3c5  q512-linux64-37b415f.tar.gz</code></pre>
+          <pre><code>a0fb2c17ee2ce863744e42df41221c3dd3d411abffacbf30ceb816ec63ccba8e  q512-win64-9d14d23.zip
+6eddc7b16347ef0a5cc0241b5416ae3054fab17c52bd191e385c1c8c83a4942b  q512-linux64-9d14d23.tar.gz</code></pre>
         </div>
         <p>Or build from source: <a href="https://github.com/Q512-Dev/Q512">github.com/Q512-Dev/Q512</a> (CMake 3.20+, C++20, Boost, OpenSSL 3, LMDB, liboqs 0.15.0; SDL2 for the wallet window). The README has the build steps.</p>
       </section>
@@ -419,12 +419,12 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
             <p>Create your wallet: in q512-gui choose Create wallet, or run <code>q512-wallet create --wallet=my.q5w</code>. Write the password down (there is no recovery) and back up my.q5w. Your q51&hellip; address is your payout address.</p>
           </li>
           <li>
-            <p>Add the seed node to <code>q512.conf</code> (it sits next to the programs in the download folder) and start the node (start-node.bat on Windows, ./start-node.sh on Linux, or just q512-gui, which starts the node for you):</p>
+            <p>Start the node (start-node.bat on Windows, ./start-node.sh on Linux, or just q512-gui, which starts the node for you). v1.0.1 dials a built-in seed (167.99.161.89:51212) automatically. Adding extra peers with <code>addnode</code> in <code>q512.conf</code> is optional:</p>
             <pre><code>datadir=data
 port=51212
 rpcport=51213
-addnode=167.99.161.89:51212</code></pre>
-            <p>The repository and the packages contain no peer addresses, so you add them yourself. If the node is already running, you can add the peer without a restart: in the wallet window use Network &amp; peers &gt; Add peer, or in the console run <code>addnode node=167.99.161.89:51212</code>. Command line: <code>q512d --addnode=167.99.161.89:51212</code>. Open TCP 51212 in your firewall if you want inbound peers; RPC listens on 127.0.0.1:51213 only.</p>
+# addnode=IP:51212</code></pre>
+            <p>If the node is already running, you can add a peer without a restart: in the wallet window use Network &amp; peers &gt; Add peer, or in the console run <code>addnode node=IP:51212</code>. Command line: <code>q512d --addnode=IP:51212</code>. Use <code>seeds=0</code> or <code>--no-seeds</code> to skip the built-in seed. Open TCP 51212 in your firewall if you want inbound peers; RPC listens on 127.0.0.1:51213 only.</p>
           </li>
           <li>
             <p>Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (<code>q512-miner</code> or the Mining page in <code>q512-gui</code>). In the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
@@ -446,10 +446,10 @@ addnode=167.99.161.89:51212</code></pre>
         <h2>Links</h2>
         <ul class="links">
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
-          <li>Release v1.0.0: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0</a></li>
+          <li>Release v1.0.1: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1</a></li>
           <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
           <li>Genesis hash: <span class="hash">442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338</span></li>
-          <li>Seed: <code>addnode=167.99.161.89:51212</code></li>
+          <li>Built-in seed: <code>167.99.161.89:51212</code></li>
           <li>NSA, 2 December 2026: <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</a></li>
         </ul>
       </section>
