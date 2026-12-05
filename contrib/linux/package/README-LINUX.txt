@@ -6,7 +6,7 @@ What's in this folder
   q512-gui           Wallet window: balance, send, receive, history, encrypted
                      cargo, built-in miner, peers, RPC console
   q512d              Full node (P2P on port 51212, local RPC on 127.0.0.1:51213)
-  q512-miner         Solo CPU miner (QuantumX proof of work, RandomX-based)
+  q512-miner         Solo CPU miner (QuantumX (fork))
   q512-wallet        Command-line wallet (create, address, balance, send, ...)
   q512.conf          Node settings (data folder, ports, addnode peers)
   start-node.sh      Starts the node using q512.conf
@@ -161,7 +161,7 @@ Options
   --benchmark=SECONDS Hash locally and print H/s; no node or wallet needed.
 
 Fast vs light mode
-  QuantumX (RandomX-based) has a fast mode that builds a 2 GB dataset in RAM
+  QuantumX (fork) has a fast mode that builds a 2 GB dataset in RAM
   once at startup (a few seconds, using every CPU core) and then hashes about
   10x faster than light mode. The miner picks fast mode by itself whenever at
   least 2.5 GB of RAM is free, and otherwise falls back to light mode and

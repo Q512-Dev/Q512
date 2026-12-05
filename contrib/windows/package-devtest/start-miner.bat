@@ -1,5 +1,5 @@
 @echo off
-rem Solo-mines Q512 (QuantumX proof of work, RandomX-based) against the
+rem Solo-mines Q512 (QuantumX (fork)) against the
 rem local node. Double-click this file: on first run it can create my.q5w
 rem and save your payout to payout.txt. Later runs reuse payout.txt.
 setlocal EnableExtensions

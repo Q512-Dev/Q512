@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Solo-mines Q512 (QuantumX proof of work, RandomX-based) against the
+# Solo-mines Q512 (QuantumX (fork)) against the
 # local node. On first run it can create my.q5w and save your payout to
 # payout.txt. Later runs reuse payout.txt.
 #

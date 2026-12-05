@@ -134,7 +134,7 @@ int main(int argc, char** argv)
         std::cerr << "invalid arguments; use --help\n"; return 1;
     }
     if (help) {
-        std::cout << "Q512 solo miner (QuantumX proof of work, RandomX-based)\n"
+        std::cout << "Q512 solo miner (QuantumX (fork))\n"
                      "q512-miner --rpc-host=127.0.0.1 --rpc-port=51213 --threads=N --payout-commitment=<64 hex>\n"
                      "  --payout-address=q51...   pay blocks to this q51 address\n"
                      "  --payout-commitment=HEX   or to this 64-hex ownership_commitment\n"
@@ -160,11 +160,11 @@ int main(int argc, char** argv)
         options.force_light = config.light;
         options.large_pages = config.large_pages;
         const auto init_started = std::chrono::steady_clock::now();
-        std::cout << "QuantumX (RandomX-based) starting"
+        std::cout << "QuantumX (fork) starting"
                   << (config.light ? " (light mode requested)" : "; building fast-mode dataset if memory allows")
                   << std::endl;
         if (!randomx.Initialize(options)) {
-            std::cerr << "QuantumX (RandomX-based) initialization failed\n";
+            std::cerr << "QuantumX (fork) initialization failed\n";
             return 1;
         }
         const auto info = randomx.Info();

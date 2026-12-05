@@ -1,5 +1,5 @@
 @echo off
-rem Solo-mines Q512 (QuantumX proof of work, RandomX-based) against the
+rem Solo-mines Q512 (QuantumX (fork)) against the
 rem local node started with start-node.bat.
 rem
 rem You MUST set your own payout first. This script never creates a wallet

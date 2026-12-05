@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Solo-mines Q512 (QuantumX proof of work, RandomX-based) against the
+# Solo-mines Q512 (QuantumX (fork)) against the
 # local node started with start-node.sh.
 #
 # You MUST set your own payout first. This script never creates a wallet
