@@ -310,6 +310,7 @@
       </a>
       <nav aria-label="Page">
         <a href="#about">About</a>
+        <a href="/whitepaper.pdf">Whitepaper (PDF)</a>
         <a href="#specs">Specs</a>
         <a href="#genesis">Genesis</a>
         <a href="#download">Download</a>
@@ -350,6 +351,7 @@
         <h3>Encrypted cargo</h3>
         <p>Cargo is not a plaintext memo. If a transaction carries a note, that note is encrypted. The consensus layer treats the ciphertext as opaque; only the recipient's ML-KEM key can open it. You can send a short message, a small file, or several small files packed together, as long as the plaintext stays within 512 bytes. Fees are charged per serialized byte, so cargo is paid for like any other data.</p>
         <p>Q512 is not a storage locker. The 512-byte cap and per-byte fees are deliberate, to keep the chain lean and avoid bloat. Cargo is meant for small things that matter: emergency storage for a key, a seed, a short message, or a pointer to something bigger, held under post-quantum encryption while the rest of the world's cryptography is being upgraded and reviewed.</p>
+        <p><a href="/whitepaper.pdf">Whitepaper (PDF)</a> — a short technical overview of the protocol, including cargo.</p>
       </section>
 
       <section id="specs">
@@ -403,7 +405,7 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
             <span class="sub">q512-linux64-9d14d23.tar.gz · needs an X11 display for the wallet window</span>
           </a>
         </div>
-        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.1/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.1/SHA256SUMS.txt">SHA256SUMS.txt</a> <a class="btn-ghost" href="/whitepaper.pdf">Whitepaper (PDF)</a></p>
         <div class="sums">
           <p class="label">SHA256 (check before you run anything):</p>
           <pre><code>a0fb2c17ee2ce863744e42df41221c3dd3d411abffacbf30ceb816ec63ccba8e  q512-win64-9d14d23.zip
@@ -445,6 +447,7 @@ rpcport=51213
       <section id="links">
         <h2>Links</h2>
         <ul class="links">
+          <li>Whitepaper (PDF): <a href="https://q512.dev/whitepaper.pdf">https://q512.dev/whitepaper.pdf</a></li>
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
           <li>Release v1.0.1: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1</a></li>
           <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
