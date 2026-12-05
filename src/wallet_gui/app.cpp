@@ -1,6 +1,8 @@
 #include "wallet_gui/app.hpp"
 
+#include "compat/build_info.hpp"
 #include "consensus/consensus.hpp"
+#include "consensus/chain_params.hpp"
 #include "core/address.hpp"
 #include "crypto/hash.hpp"
 #include "miner/rpc_client.hpp"
@@ -351,6 +353,7 @@ void App::Frame()
         case Page::Network: DrawNetwork(); break;
         case Page::Console: DrawConsole(); break;
         case Page::AiPort: DrawAiPort(); break;
+        case Page::About: DrawAbout(); break;
         }
     }
     ImGui::EndChild();
@@ -475,6 +478,7 @@ void App::DrawSidebar()
         {Page::History, "History", nullptr}, {Page::Cargo, "Cargo", nullptr},
         {Page::Mining, "Mining", "NODE"}, {Page::Network, "Network & peers", nullptr}, {Page::Console, "Console", nullptr},
         {Page::AiPort, "AI port", "AGENTS"},
+        {Page::About, "About", "ABOUT"},
     };
     for (const auto& item : items) {
         if (item.section) {
@@ -486,12 +490,13 @@ void App::DrawSidebar()
         }
         if (theme::NavButton(item.label, page_ == item.page)) page_ = item.page;
     }
-    const float footer = 58 * scale_;
+    const float footer = 80 * scale_;
     if (ImGui::GetContentRegionAvail().y > footer) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y - footer);
     ImGui::Separator();
     ImGui::PushFont(fonts_.small);
     ImGui::TextColored(theme::Muted, "Height %llu", static_cast<unsigned long long>(status_.height));
     ImGui::TextColored(theme::Faint, "RPC 127.0.0.1:%u", conf_.rpcport);
+    ImGui::TextColored(theme::Faint, "Q512 %s", q512::kVersionWithCommit);
     ImGui::PopFont();
     ImGui::EndChild();
     ImGui::PopStyleVar();
@@ -1332,7 +1337,8 @@ void App::RunConsole(const std::string& line)
     console_scroll_ = true;
     if (line == "help") {
         for (const char* text : {
-                 "getblockchaininfo                     height, tip, genesis, bits, tiptime, connections",
+                 "getblockchaininfo                     height, tip, genesis, version, commit, connections",
+                 "version                               node version and build commit",
                  "getpeerinfo                           connected peers",
                  "getmininginfo                         next height, difficulty, mempool",
                  "getblock hash=<64 hex>                one block",
@@ -1472,6 +1478,99 @@ void App::DrawAiPort()
     ImGui::Spacing();
     ImGui::TextColored(theme::Amber, "Preview: this build has the approval controls but no agent link yet, so no agent can reach the wallet. The local agent link comes in a later release.");
     ImGui::PopTextWrapPos();
+    theme::EndCard();
+}
+
+void App::DrawAbout()
+{
+    theme::PageTitle(fonts_, "About", "Version, build, and where this wallet keeps its files.");
+    theme::BeginCard("about", ImVec2(0, 0));
+    ImGui::PushFont(fonts_.title);
+    ImGui::TextColored(theme::Cream, "Q512 %s", q512::kVersionLabel);
+    ImGui::PopFont();
+    ImGui::Spacing();
+    if (ImGui::BeginTable("aboutkv", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, 130 * scale_);
+        ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+        auto row = [&](const char* k, const std::string& v, bool mono = false) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(theme::Muted, "%s", k);
+            ImGui::TableNextColumn();
+            if (mono) ImGui::PushFont(fonts_.mono);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextUnformatted(v.c_str());
+            ImGui::PopTextWrapPos();
+            if (mono) ImGui::PopFont();
+        };
+        row("Build", q512::kGitCommit, true);
+        if (!status_.online) {
+            row("Node", "not connected");
+        }
+        else if (status_.node_version.empty()) {
+            row("Node", "not reported");
+        }
+        else {
+            std::string node = status_.node_version;
+            if (node.empty() || (node.front() != 'v' && node.front() != 'V')) node = "v" + node;
+            if (!status_.node_commit.empty()) node += " (" + status_.node_commit + ")";
+            row("Node", node, true);
+        }
+        row("Network", DEVTEST ? "devtest" : "mainnet");
+        std::string genesis = status_.genesis;
+        if (genesis.empty()) genesis = HexOf(MainnetParams().genesis_hash);
+        row("Genesis", genesis, true);
+        row("Algorithms", "ML-DSA-87, ML-KEM-1024, QuantumX (fork)");
+        row("Folder", dir_, true);
+        const std::string wallet = wallet_path_.empty() ? JoinPath(dir_, "my.q5w") : wallet_path_;
+        row("Wallet file", wallet, true);
+        ImGui::EndTable();
+    }
+    if (status_.online && status_.node_version.empty()) {
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(theme::Amber, "This node did not report a version. It may be older than this wallet window (%s).", q512::kVersionLabel);
+        ImGui::PopTextWrapPos();
+    }
+    else if (status_.online && !status_.node_version.empty()) {
+        const std::string reported = status_.node_version;
+        const bool same_version =
+            reported == q512::kVersion ||
+            reported == q512::kVersionLabel ||
+            reported == std::string("v") + q512::kVersion;
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(0);
+        if (!same_version) {
+            ImGui::TextColored(theme::Amber, "This wallet window is %s but the node reports %s. Use matching builds.",
+                               q512::kVersionLabel, reported.c_str());
+        }
+        else if (!status_.node_commit.empty() && status_.node_commit != q512::kGitCommit) {
+            ImGui::TextColored(theme::Amber, "Same version, different build: this window is %s, the node is %s.",
+                               q512::kGitCommit, status_.node_commit.c_str());
+        }
+        ImGui::PopTextWrapPos();
+    }
+    else if (!status_.online) {
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(theme::Muted, "Start or attach a node to see the node version.");
+        ImGui::PopTextWrapPos();
+    }
+    if (!FileExists(wallet_path_.empty() ? JoinPath(dir_, "my.q5w") : wallet_path_)) {
+        ImGui::PushFont(fonts_.small);
+        ImGui::TextColored(theme::Faint, "No wallet file at that path yet.");
+        ImGui::PopFont();
+    }
+    ImGui::Spacing();
+    ImGui::TextColored(theme::Faint, "Links");
+    auto link = [&](const char* url) {
+        if (ImGui::TextLink(url)) OpenInFileManager(url);
+    };
+    link("https://q512.dev");
+    link("https://explorer.q512.dev");
+    link("https://github.com/Q512-Dev/Q512");
+    ImGui::Spacing();
+    ImGui::TextColored(theme::Faint, "MIT. See LICENSE.");
     theme::EndCard();
 }
 

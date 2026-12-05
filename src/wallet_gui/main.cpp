@@ -1,6 +1,7 @@
 // q512-gui: the Q512 desktop wallet. Dear ImGui on SDL2's 2D renderer, so the
 // same code builds as a static Windows .exe (MinGW) and a static musl Linux
 // binary that only needs an X11 display.
+#include "compat/build_info.hpp"
 #include "wallet_gui/app.hpp"
 #include "wallet_gui/fast_render.hpp"
 #include "wallet_gui/theme.hpp"
@@ -33,6 +34,7 @@ void PrintHelp()
         "or starts q512d from the same folder.\n\n"
         "  --scale=N        interface scale (default: from screen DPI), e.g. 1.25\n"
         "  --software       use the software renderer\n"
+        "  --version        print version and build commit\n"
         "  --help           this text\n");
 }
 
@@ -45,6 +47,10 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") { PrintHelp(); return 0; }
+        if (arg == "--version") {
+            std::printf("Q512 wallet %s\n", q512::kVersionWithCommit);
+            return 0;
+        }
         if (arg.rfind("--scale=", 0) == 0) forced_scale = static_cast<float>(std::atof(arg.c_str() + 8));
         else if (arg == "--software") software = true;
     }
@@ -73,11 +79,11 @@ int main(int argc, char** argv)
         height = std::min(height, mode.h - 90);
     }
 #if Q512_ENABLE_PROVISIONAL_MAINNET
-    const char* title = "Q512 Wallet (devtest chain)";
+    const std::string title = std::string("Q512 Wallet ") + q512::kVersionLabel + " (devtest chain)";
 #else
-    const char* title = "Q512 Wallet";
+    const std::string title = std::string("Q512 Wallet ") + q512::kVersionLabel;
 #endif
-    SDL_Window* window = SDL_CreateWindow(title, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+    SDL_Window* window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
                                           SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (!window) { std::fprintf(stderr, "q512-gui: SDL_CreateWindow failed: %s\n", SDL_GetError()); return 1; }
     SDL_SetWindowMinimumSize(window, static_cast<int>(1000 * std::min(scale, 1.2f)), static_cast<int>(640 * std::min(scale, 1.2f)));

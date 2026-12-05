@@ -10,6 +10,7 @@
 #include "node/mempool.hpp"
 #include "node/p2p.hpp"
 #include "node/rpc.hpp"
+#include "compat/build_info.hpp"
 #include "node/seeds.hpp"
 #include "node/upnp.hpp"
 
@@ -103,7 +104,7 @@ bool ParseArguments(
         }
 
         if (argument == "--version") {
-            std::cout << "Q512 node v1.0.1\n"
+            std::cout << "Q512 node " << q512::kVersionWithCommit << "\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                       << "chain=devtest (development)\n"
 #else
@@ -404,7 +405,7 @@ int main(
     }
 
     std::cout
-        << "Q512 node v1.0.1\n"
+        << "Q512 node " << q512::kVersionWithCommit << "\n"
         << "data directory="
         << config.data_dir
         << '\n'

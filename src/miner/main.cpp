@@ -1,3 +1,4 @@
+#include "compat/build_info.hpp"
 #include "miner/miner.hpp"
 #include "miner/rpc_client.hpp"
 
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -128,6 +130,13 @@ int main(int argc, char** argv)
 {
     // Flush every line so a GUI reading our stdout through a pipe sees it live.
     std::cout << std::unitbuf;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--version") {
+            std::cout << "Q512 miner " << q512::kVersionWithCommit << '\n';
+            return 0;
+        }
+    }
     q512::miner::Config config;
     bool help = false;
     if (!q512::miner::ParseConfig(argc, argv, config, help)) {
@@ -143,6 +152,7 @@ int main(int argc, char** argv)
                      "  --no-large-pages    do not try large/huge pages\n"
                      "  --priority=LEVEL    idle|low|belownormal|normal|abovenormal|high\n"
                      "                      low/idle = nicest to other programs (nice 19 / Windows idle)\n"
+                     "  --version            print version and build commit\n"
                      "  --benchmark=SECONDS hash locally for SECONDS and print H/s (no node needed)\n"                     "  --benchmark-switch=SECONDS  during --benchmark, rotate the header every SECONDS\n"                     "                      (keeps VMs/threads; models a 1-2 s live tip change)\n";
         return 0;
     }

@@ -321,6 +321,8 @@ void StatusPoller::PollOnce()
             next.upnp = JsonField(response, "upnp");
         }
     }
+    next.node_version = JsonField(response, "version");
+    next.node_commit = JsonField(response, "commit");
     if (rpc.Call("{\"method\":\"getpeerinfo\"}", response)) {
         std::size_t at = 0;
         while ((at = response.find("\"addr\":\"", at)) != std::string::npos) {

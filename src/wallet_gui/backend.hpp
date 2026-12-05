@@ -80,6 +80,8 @@ struct NodeStatus
     std::uint64_t behind{0};
     std::string sync_status;
     std::string upnp;             // node's UPnP status ("" for older nodes)
+    std::string node_version;     // software version from getblockchaininfo ("1.0.1")
+    std::string node_commit;      // short build commit from the node
     std::uint32_t bits{0};
     std::uint64_t mempool{0};
     bool wallet_ok{false};

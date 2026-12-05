@@ -7,6 +7,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Version + short git commit, baked into --version, RPC and the wallet window.
+set(Q512_GIT_COMMIT "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(
+        COMMAND ${GIT_EXECUTABLE} -C "${CMAKE_SOURCE_DIR}" rev-parse --short=7 HEAD
+        OUTPUT_VARIABLE Q512_GIT_COMMIT
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
+if(NOT Q512_GIT_COMMIT)
+    set(Q512_GIT_COMMIT "unknown")
+endif()
+configure_file(
+    "${CMAKE_SOURCE_DIR}/src/compat/build_info.hpp.in"
+    "${CMAKE_BINARY_DIR}/generated/compat/build_info.hpp"
+    @ONLY)
+
 find_package(OpenSSL REQUIRED)
 find_package(Boost CONFIG REQUIRED)
 
@@ -95,6 +113,7 @@ if(Q512_ENABLE_AGENT_SAFE)
 endif()
 
 target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(q512_core PUBLIC ${CMAKE_BINARY_DIR}/generated)
 target_include_directories(q512_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/RandomX/src)
 
 find_library(LMDB_LIBRARY NAMES lmdb REQUIRED)

@@ -9,6 +9,7 @@
 #include "node/block_processor.hpp"
 #include "node/block_template.hpp"
 
+#include "compat/build_info.hpp"
 #include "compat/net.hpp"
 
 #include <algorithm>
@@ -1142,6 +1143,10 @@ std::string RPCServer::HandleRequest(
             return GetBlockchainInfo();
         }
 
+        if (method == "version") {
+            return GetVersion();
+        }
+
         if (method ==
             "getblock") {
 
@@ -1270,7 +1275,16 @@ std::string RPCServer::GetBlockchainInfo()
         "," + SyncStatusJson(sync) +
         ",\"upnp\":\"" +
         EscapeJson(upnp_ ? upnp_->Status() : std::string("off")) + "\"" +
+        ",\"version\":\"" + EscapeJson(kVersion) + "\"" +
+        ",\"commit\":\"" + EscapeJson(kGitCommit) + "\"" +
         "}");
+}
+
+std::string RPCServer::GetVersion()
+{
+    return JsonOk(
+        "{\"version\":\"" + EscapeJson(kVersion) +
+        "\",\"commit\":\"" + EscapeJson(kGitCommit) + "\"}");
 }
 
 std::string RPCServer::AddNode(

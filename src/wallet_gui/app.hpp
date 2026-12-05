@@ -39,7 +39,7 @@ public:
     bool Busy() const;                  // something animating / running
 
 private:
-    enum class Page { Overview, Send, Receive, History, Cargo, Mining, Network, Console, AiPort };
+    enum class Page { Overview, Send, Receive, History, Cargo, Mining, Network, Console, AiPort, About };
 
     // pages
     void DrawTopBar();
@@ -53,6 +53,7 @@ private:
     void DrawNetwork();
     void DrawConsole();
     void DrawAiPort();
+    void DrawAbout();
     void DrawWalletSetup();
     void DrawModals();
     void DrawFileBrowser();

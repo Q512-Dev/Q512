@@ -95,6 +95,8 @@ private:
 
     std::string GetBlockchainInfo();
 
+    std::string GetVersion();
+
     std::string GetBlock(
         const std::string& request);
 
