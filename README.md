@@ -3,7 +3,7 @@
 Q512 is a post-quantum, CPU-mined cryptocurrency whose transactions can each
 carry up to **512 bytes of encrypted cargo** in any format.
 
-- **Proof of work:** RandomX (CPU), 120-second blocks, per-block ASERT difficulty.
+- **Proof of work:** QuantumX (a RandomX fork with a Q512-specific key), 120-second blocks, per-block ASERT difficulty.
 - **Signatures:** ML-DSA-87 (FIPS 204, NIST category 5) via liboqs.
 - **Encrypted cargo:** ML-KEM-1024 + HKDF-SHA256 + AES-256-GCM. Consensus treats
   the ciphertext as opaque; only the recipient's ML-KEM key can read it.
@@ -62,7 +62,7 @@ and `docs/` for consensus, post-quantum design, and testing notes.
 | `q512d` | Full node (P2P, RPC, LMDB chainstate) |
 | `q512-wallet` | Command-line wallet |
 | `q512-wallet-agent` | Approval-gated local wallet service for agents |
-| `q512-miner` | Solo RandomX miner against a local node |
+| `q512-miner` | Solo QuantumX miner against a local node |
 | `q512-p2q512` | Experimental P2Q512 pool companion (payouts disabled) |
 | `q512-reference-miner` | Stratum reference miner for P2Q512 |
 | `q512-gui` | Desktop wallet window (Dear ImGui + SDL2): wallet, encrypted cargo, built-in miner, peers, RPC console |
@@ -118,6 +118,9 @@ the node yourself with `start-node.bat` / `./start-node.sh` (or
 your firewall for inbound peers. RPC listens on 127.0.0.1:51213 only.
 
 ### 4. Mine to your own payout
+
+Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (`q512-miner` or the Mining page in `q512-gui`).
+
 
 - **Wallet window:** Mining page, paste your own `q51...` address into
   *Payout address* (it is never filled in for you), choose threads and
