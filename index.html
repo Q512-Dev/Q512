@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Q512 — Quantum-resistant. CPU-mined.</title>
+  <meta name="description" content="Q512 is a new, CPU-mineable cryptocurrency from Q512 Developers. Fair launch: no premine, no ICO, no presale, no developer fee. Transactions use ML-DSA-87. Each transaction can carry up to 512 bytes of encrypted cargo, sealed with ML-KEM-1024. Proof of work is QuantumX.">
+  <link rel="canonical" href="https://q512.dev/">
+  <meta name="theme-color" content="#070605">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://q512.dev/">
+  <meta property="og:title" content="Q512 — Quantum-resistant. CPU-mined.">
+  <meta property="og:description" content="A CPU-mineable, post-quantum coin. Fair launch, no premine. ML-DSA-87, ML-KEM-1024, 512-byte encrypted cargo, QuantumX.">
+  <meta property="og:image" content="https://q512.dev/assets/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Q512 — Quantum-resistant. CPU-mined.">
+  <meta name="twitter:description" content="A CPU-mineable, post-quantum coin. Fair launch, no premine. ML-DSA-87, ML-KEM-1024, 512-byte encrypted cargo, QuantumX.">
+  <meta name="twitter:image" content="https://q512.dev/assets/og.jpg">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <style>
+    :root {
+      --bg: #070605;
+      --bg-raised: #12100c;
+      --bg-inset: #0c0b09;
+      --gold: #c9a44a;
+      --gold-bright: #e8c878;
+      --gold-deep: #8a6d2e;
+      --text: #e8e0d0;
+      --muted: #a89878;
+      --line: rgba(201, 164, 74, 0.28);
+      --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+      --serif: Palatino, "Palatino Linotype", "Book Antiqua", Georgia, "Times New Roman", serif;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --mono: ui-monospace, "Cascadia Code", "SF Mono", "Segoe UI Mono", Consolas, Menlo, monospace;
+      --max: 72rem;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 1.0625rem;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    a { color: var(--gold-bright); text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
+    a:hover { color: #fff4d0; }
+    img { max-width: 100%; height: auto; border: 0; }
+    .wrap { width: min(var(--max), calc(100% - 2rem)); margin-inline: auto; }
+    .skip {
+      position: absolute; left: 0.75rem; top: 0.75rem;
+      background: var(--gold); color: #1a1408; padding: 0.4rem 0.7rem;
+      transform: translateY(-200%);
+      z-index: 20;
+    }
+    .skip:focus { transform: none; }
+
+    header.top {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(7, 6, 5, 0.92);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+    .top-inner {
+      width: min(var(--max), calc(100% - 2rem));
+      margin-inline: auto;
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      padding: 0.65rem 0;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 0.7rem;
+      color: var(--gold-bright); text-decoration: none;
+      font-family: var(--serif);
+      font-size: 1.35rem;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+    .brand img {
+      width: 2.35rem; height: 2.35rem;
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px var(--line), 0 0 16px rgba(201, 164, 74, 0.25);
+    }
+    .brand:hover { color: #fff4d0; }
+    nav {
+      display: flex; flex-wrap: wrap; gap: 0.15rem 1rem;
+      margin-left: auto;
+      font-size: 0.92rem;
+    }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      padding: 0.2rem 0;
+    }
+    nav a:hover { color: var(--gold-bright); }
+
+    .hero {
+      margin: 0;
+      background: #050403;
+      border-bottom: 1px solid var(--line);
+    }
+    .hero img {
+      display: block;
+      width: min(90rem, 100%);
+      margin-inline: auto;
+    }
+    main { padding-bottom: 4rem; }
+    section { padding: 3rem 0 0; }
+    h2 {
+      font-family: var(--serif);
+      font-size: clamp(1.55rem, 3vw, 2rem);
+      font-weight: 700;
+      color: var(--gold-bright);
+      letter-spacing: 0.02em;
+      margin: 0 0 1.1rem;
+      padding-bottom: 0.55rem;
+      border-bottom: 1px solid var(--line);
+    }
+    h3 {
+      font-family: var(--serif);
+      font-size: 1.2rem;
+      color: var(--gold);
+      margin: 1.6rem 0 0.6rem;
+    }
+    p { margin: 0 0 1rem; }
+    .kicker {
+      font-family: var(--serif);
+      font-size: clamp(1.45rem, 3.2vw, 1.9rem);
+      color: var(--gold-bright);
+      margin: 2.2rem 0 1rem;
+      line-height: 1.3;
+    }
+    .pills {
+      display: flex; flex-wrap: wrap; gap: 0.5rem;
+      margin: 1.15rem 0 1.4rem;
+      padding: 0; list-style: none;
+    }
+    .pills li {
+      border: 1px solid var(--line);
+      color: var(--gold-bright);
+      background: var(--bg-raised);
+      padding: 0.28rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.88rem;
+      letter-spacing: 0.02em;
+    }
+
+    table.specs {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--bg-raised);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .specs th, .specs td {
+      padding: 0.7rem 1rem;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+    }
+    .specs tr:last-child th, .specs tr:last-child td { border-bottom: 0; }
+    .specs th {
+      width: 34%;
+      color: var(--gold);
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .specs td { color: var(--text); }
+    @media (max-width: 560px) {
+      .specs th, .specs td { display: block; width: auto; }
+      .specs th { padding-bottom: 0.1rem; border-bottom: 0; }
+      .specs td { padding-top: 0.15rem; }
+    }
+
+    section[id] { scroll-margin-top: 4.75rem; }
+    .sr-only {
+      position: absolute;
+      width: 1px; height: 1px;
+      padding: 0; margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    pre, .mono-block {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.55;
+      background: var(--bg-inset);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+      overflow-x: auto;
+      color: #f0e6d0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    code {
+      font-family: var(--mono);
+      font-size: 0.9em;
+      color: var(--gold-bright);
+      background: rgba(201, 164, 74, 0.08);
+      padding: 0.05em 0.3em;
+      border-radius: 3px;
+    }
+    pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+    .hash { word-break: break-all; overflow-wrap: anywhere; }
+
+    .downloads {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      margin: 1.25rem 0;
+    }
+    @media (max-width: 700px) {
+      .downloads { grid-template-columns: 1fr; }
+    }
+    a.btn {
+      display: flex;
+      flex-direction: column;
+      gap: 0.2rem;
+      background: linear-gradient(180deg, #e8c878 0%, #c9a44a 55%, #a78432 100%);
+      color: #1a1408;
+      text-decoration: none;
+      border-radius: 8px;
+      padding: 1rem 1.15rem;
+      font-weight: 700;
+      box-shadow: var(--shadow);
+      border: 1px solid #f0d792;
+    }
+    a.btn:hover { color: #1a1408; filter: brightness(1.06); }
+    a.btn span.sub {
+      font-weight: 500;
+      font-size: 0.85rem;
+      opacity: 0.8;
+    }
+    a.btn-ghost {
+      display: inline-block;
+      margin-top: 0.2rem;
+      color: var(--gold-bright);
+    }
+    .sums {
+      margin-top: 0.5rem;
+    }
+    .sums .label { color: var(--muted); font-size: 0.9rem; margin-bottom: 0.4rem; }
+
+    ol.steps {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: step;
+    }
+    ol.steps li {
+      position: relative;
+      padding: 0 0 1.15rem 3rem;
+      border-left: 1px solid var(--line);
+      margin-left: 0.85rem;
+    }
+    ol.steps li:last-child { border-left-color: transparent; padding-bottom: 0; }
+    ol.steps li::before {
+      counter-increment: step;
+      content: counter(step);
+      position: absolute;
+      left: -0.9rem;
+      top: 0;
+      width: 1.8rem; height: 1.8rem;
+      border-radius: 50%;
+      background: var(--bg-raised);
+      border: 1px solid var(--gold);
+      color: var(--gold-bright);
+      font-family: var(--serif);
+      font-weight: 700;
+      font-size: 0.95rem;
+      display: flex; align-items: center; justify-content: center;
+    }
+
+    .links { display: grid; gap: 0.55rem; padding: 0; list-style: none; }
+    .links li { margin: 0; }
+
+    footer {
+      margin-top: 3.5rem;
+      border-top: 1px solid var(--line);
+      padding: 1.5rem 0 2.5rem;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; justify-content: space-between; }
+    .note { color: var(--muted); font-size: 0.95rem; }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="/">
+        <img src="assets/logo.jpg" width="512" height="512" alt="">
+        Q512
+      </a>
+      <nav aria-label="Page">
+        <a href="#about">About</a>
+        <a href="#specs">Specs</a>
+        <a href="#genesis">Genesis</a>
+        <a href="#download">Download</a>
+        <a href="#start">Start</a>
+        <a href="#links">Links</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="hero" aria-label="Q512 banner">
+    <img src="assets/hero.jpg" width="1280" height="720" alt="Q512. Quantum-resistant. CPU-mined. A golden vault door shaped as the letter Q.">
+  </section>
+  <h1 class="sr-only">Q512 — Quantum-resistant. CPU-mined.</h1>
+
+  <main id="content">
+    <div class="wrap">
+      <p class="kicker">When the NSA says it's time, it's time. Q512.</p>
+      <p>On 2 December 2026 the U.S. National Security Agency advised national security system owners, operators and vendors to accelerate the transition to post-quantum cryptography immediately: <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</a>. That headline is committed in the Q512 genesis block.</p>
+
+      <section id="about">
+        <h2>What Q512 is</h2>
+        <p>Q512 is a new, CPU-mineable cryptocurrency from Q512 Developers. This is a fair launch:</p>
+        <ul class="pills">
+          <li>No premine</li>
+          <li>No ICO</li>
+          <li>No presale</li>
+          <li>No developer fee</li>
+          <li>No developer reward</li>
+          <li>No warm-up</li>
+        </ul>
+        <p>Block 1 pays the full 25 Q512 to whoever mines it. Every coin is mined.</p>
+        <p>The chain is built on CNSA 2.0 algorithms. Transactions are authorized with ML-DSA-87. Each transaction can carry up to 512 bytes of encrypted cargo, sealed to the recipient with ML-KEM-1024. Proof of work is <strong>QuantumX</strong>, a RandomX-based CPU algorithm with its own Q512 network key. Difficulty adjusts every block with ASERT (1 hour half-life).</p>
+        <p><strong>Mainnet is live.</strong> The genesis block is below; verify it yourself.</p>
+
+        <h3>Why now</h3>
+        <p>Most cryptocurrencies still depend on elliptic-curve signatures. A cryptographically relevant quantum computer would break those signatures and let an attacker spend other people's coins. Adversaries are already collecting ciphertext to decrypt later, which is why waiting to migrate is not a plan. Q512 starts from post-quantum primitives rather than promising to bolt them on after the fact.</p>
+
+        <h3>Encrypted cargo</h3>
+        <p>Cargo is not a plaintext memo. If a transaction carries a note, that note is encrypted. The consensus layer treats the ciphertext as opaque; only the recipient's ML-KEM key can open it. You can send a short message, a small file, or several small files packed together, as long as the plaintext stays within 512 bytes. Fees are charged per serialized byte, so cargo is paid for like any other data.</p>
+        <p>Q512 is not a storage locker. The 512-byte cap and per-byte fees are deliberate, to keep the chain lean and avoid bloat. Cargo is meant for small things that matter: emergency storage for a key, a seed, a short message, or a pointer to something bigger, held under post-quantum encryption while the rest of the world's cryptography is being upgraded and reviewed.</p>
+      </section>
+
+      <section id="specs">
+        <h2>Specifications</h2>
+        <table class="specs">
+          <tbody>
+            <tr><th>Ticker</th><td>Q512</td></tr>
+            <tr><th>Proof of work</th><td>QuantumX (RandomX-based, CPU)</td></tr>
+            <tr><th>Difficulty</th><td>ASERT, adjusted every block, 1 hour half-life</td></tr>
+            <tr><th>Signatures</th><td>ML-DSA-87</td></tr>
+            <tr><th>Cargo</th><td>Encrypted only, ML-KEM-1024, up to 512 bytes per transaction; only the recipient can read it</td></tr>
+            <tr><th>Block time</th><td>120 seconds</td></tr>
+            <tr><th>Block reward</th><td>25 Q512 from block 1, reduced by one fifth every 262,800 blocks (~1 year), then a permanent 1 Q512 tail</td></tr>
+            <tr><th>Maximum block size</th><td>2 MiB</td></tr>
+            <tr><th>Premine / ICO / dev fee</th><td>None</td></tr>
+            <tr><th>Coinbase maturity</th><td>100 blocks (~3 hours 20 minutes)</td></tr>
+            <tr><th>Addresses</th><td>Bech32, start with q51</td></tr>
+            <tr><th>P2P port</th><td>51212</td></tr>
+            <tr><th>RPC port</th><td>51213</td></tr>
+            <tr><th>License</th><td>MIT</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="genesis">
+        <h2>Genesis block</h2>
+        <pre><code>Genesis hash: 442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338
+Timestamp:    1796400133 (2026-12-04 16:02:13 UTC)
+Nonce:        8012189769
+Bits:         0x1e011e54 (about 15,000,000 hashes per block,
+              sized for 125 kH/s at 120 s)
+Merkle root:  7616bb1a1c46037d774fc7f05643a75ec16de1d1177fbc8c224a2700e092a772
+Coinbase message:
+  nsa.gov 02/Dec/2026 NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</code></pre>
+        <p>The genesis coinbase pays nothing: its outputs are an unspendable burn and the message above. Your node prints the computed and expected genesis hash at first start; both must match the hash above (<code>q512d --version</code> prints it too). To check the proof of work yourself, build the helper from the repository and run it at the published nonce; it prints the merkle root, proof-of-work hash and genesis hash:</p>
+        <pre><code>cmake --build build --target q512-genesis-miner
+build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
+        <p class="note">Genesis difficulty is sized for roughly 100 to 150 kH/s of total network hashrate, so the first blocks will not be instant. ASERT eases or tightens every block. The derivation is in <a href="https://github.com/Q512-Dev/Q512/blob/main/docs/LAUNCH_CONSENSUS.md">docs/LAUNCH_CONSENSUS.md</a> in the repository.</p>
+      </section>
+
+      <section id="download">
+        <h2>Downloads</h2>
+        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0">v1.0.0</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512.conf and the start scripts.</p>
+        <div class="downloads">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/q512-win64-37b415f.zip">
+            Windows 10/11 x64
+            <span class="sub">q512-win64-37b415f.zip</span>
+          </a>
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/q512-linux64-37b415f.tar.gz">
+            Linux x86_64
+            <span class="sub">q512-linux64-37b415f.tar.gz · needs an X11 display for the wallet window</span>
+          </a>
+        </div>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.0/SHA256SUMS.txt">SHA256SUMS.txt</a></p>
+        <div class="sums">
+          <p class="label">SHA256 (check before you run anything):</p>
+          <pre><code>cf911bd46bd4faaf5df1778833a84c99a4ddd0e08345aa98b9522665a3a8d5b9  q512-win64-37b415f.zip
+1b0ed718e51d1b12e6c224c9bfe6928a18dec6df8ec134ec8b1b16acd735b3c5  q512-linux64-37b415f.tar.gz</code></pre>
+        </div>
+        <p>Or build from source: <a href="https://github.com/Q512-Dev/Q512">github.com/Q512-Dev/Q512</a> (CMake 3.20+, C++20, Boost, OpenSSL 3, LMDB, liboqs 0.15.0; SDL2 for the wallet window). The README has the build steps.</p>
+      </section>
+
+      <section id="start">
+        <h2>Getting started</h2>
+        <ol class="steps">
+          <li>
+            <p>Create your wallet: in q512-gui choose Create wallet, or run <code>q512-wallet create --wallet=my.q5w</code>. Write the password down (there is no recovery) and back up my.q5w. Your q51&hellip; address is your payout address.</p>
+          </li>
+          <li>
+            <p>Add the seed node to <code>q512.conf</code> (it sits next to the programs in the download folder) and start the node (start-node.bat on Windows, ./start-node.sh on Linux, or just q512-gui, which starts the node for you):</p>
+            <pre><code>datadir=data
+port=51212
+rpcport=51213
+addnode=167.99.161.89:51212</code></pre>
+            <p>The repository and the packages contain no peer addresses, so you add them yourself. If the node is already running, you can add the peer without a restart: in the wallet window use Network &amp; peers &gt; Add peer, or in the console run <code>addnode node=167.99.161.89:51212</code>. Command line: <code>q512d --addnode=167.99.161.89:51212</code>. Open TCP 51212 in your firewall if you want inbound peers; RPC listens on 127.0.0.1:51213 only.</p>
+          </li>
+          <li>
+            <p>Mine: in the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
+            <pre><code>q512-miner --rpc-port=51213 --threads=8 --priority=belownormal --payout-address=q51...</code></pre>
+            <p>At launch mining is solo only. Mined coins become spendable after 100 blocks.</p>
+          </li>
+        </ol>
+
+        <h3>Roadmap</h3>
+        <ul>
+          <li>P2Q512 pooled mining payouts (the pool companion exists but payouts are disabled)</li>
+          <li>Linux arm64 binaries, once testing is complete</li>
+          <li>AI assistant port (beta, not connectable yet): it would help with the wallet, cargo, sending, receiving and mining, but only after you approve a session and only within limits you set</li>
+        </ul>
+        <p class="note">An assistant would not get a blank cheque: it stays inert until you grant permission for a session and cannot exceed the limits you set. Treat this as beta until it has been used in the wild.</p>
+      </section>
+
+      <section id="links">
+        <h2>Links</h2>
+        <ul class="links">
+          <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
+          <li>Release v1.0.0: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.0</a></li>
+          <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
+          <li>Genesis hash: <span class="hash">442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338</span></li>
+          <li>Seed: <code>addnode=167.99.161.89:51212</code></li>
+          <li>NSA, 2 December 2026: <a href="https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/">NSA Advises Immediate Transition to Post-Quantum Cryptography to Protect National Security Systems</a></li>
+        </ul>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>Q512 Developers</span>
+      <span>License: MIT</span>
+    </div>
+  </footer>
+</body>
+</html>
