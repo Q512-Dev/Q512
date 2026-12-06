@@ -311,6 +311,7 @@
       <nav aria-label="Page">
         <a href="#about">About</a>
         <a href="/whitepaper.pdf">Whitepaper (PDF)</a>
+        <a href="https://explorer.q512.dev">Block Explorer</a>
         <a href="#specs">Specs</a>
         <a href="#genesis">Genesis</a>
         <a href="#download">Download</a>
@@ -427,6 +428,7 @@ port=51212
 rpcport=51213
 # addnode=IP:51212</code></pre>
             <p>If the node is already running, you can add a peer without a restart: in the wallet window use Network &amp; peers &gt; Add peer, or in the console run <code>addnode node=IP:51212</code>. Command line: <code>q512d --addnode=IP:51212</code>. Use <code>seeds=0</code> or <code>--no-seeds</code> to skip the built-in seed. Open TCP 51212 in your firewall if you want inbound peers; RPC listens on 127.0.0.1:51213 only.</p>
+            <p>To check that you are synced with the rest of the network, compare your node's height with the <a href="https://explorer.q512.dev">Block Explorer</a>. The <a href="https://explorer.q512.dev/network.html">Network page</a> shows the seed's height, connections, and connected peers.</p>
           </li>
           <li>
             <p>Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (<code>q512-miner</code> or the Mining page in <code>q512-gui</code>). In the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
@@ -448,6 +450,7 @@ rpcport=51213
         <h2>Links</h2>
         <ul class="links">
           <li>Whitepaper (PDF): <a href="https://q512.dev/whitepaper.pdf">https://q512.dev/whitepaper.pdf</a></li>
+          <li>Block Explorer: <a href="https://explorer.q512.dev">https://explorer.q512.dev</a></li>
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
           <li>Release v1.0.1: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1</a></li>
           <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
