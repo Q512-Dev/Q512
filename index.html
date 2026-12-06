@@ -413,6 +413,23 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
 6eddc7b16347ef0a5cc0241b5416ae3054fab17c52bd191e385c1c8c83a4942b  q512-linux64-9d14d23.tar.gz</code></pre>
         </div>
         <p>Or build from source: <a href="https://github.com/Q512-Dev/Q512">github.com/Q512-Dev/Q512</a> (CMake 3.20+, C++20, Boost, OpenSSL 3, LMDB, liboqs 0.15.0; SDL2 for the wallet window). The README has the build steps.</p>
+        <p>QBot is a local, read-only AI helper that runs next to your node. It cannot send coins. Release <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">v0.1.2</a>.</p>
+        <div class="downloads">
+          <a class="btn" href="https://github.com/Q512-Dev/qbot/releases/download/v0.1.2/QBot-0.1.2-windows-x86_64.zip">
+            QBot for Windows
+            <span class="sub">QBot-0.1.2-windows-x86_64.zip</span>
+          </a>
+          <a class="btn" href="https://github.com/Q512-Dev/qbot/releases/download/v0.1.2/QBot-0.1.2-linux-x86_64.tar.gz">
+            QBot for Linux x86_64
+            <span class="sub">QBot-0.1.2-linux-x86_64.tar.gz</span>
+          </a>
+        </div>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/qbot/releases/download/v0.1.2/SHA256SUMS">QBot SHA256SUMS</a></p>
+        <div class="sums">
+          <p class="label">SHA256 (QBot):</p>
+          <pre><code>b5b8e7bd01be8e30a76672db88f1d8f51480e0c1c9c080c64e62db7df78f9e30  QBot-0.1.2-windows-x86_64.zip
+d4746c5ecc76810cee2bdf24bbe8bb030d63ad108d9d2e94ff9f6f65b237828d  QBot-0.1.2-linux-x86_64.tar.gz</code></pre>
+        </div>
       </section>
 
       <section id="start">
@@ -441,9 +458,9 @@ rpcport=51213
         <ul>
           <li>P2Q512 pooled mining payouts (the pool companion exists but payouts are disabled)</li>
           <li>Linux arm64 binaries, once testing is complete</li>
-          <li>AI assistant port (beta, not connectable yet): it would help with the wallet, cargo, sending, receiving and mining, but only after you approve a session and only within limits you set</li>
+          <li>QBot (v0.1.2): a local, read-only AI helper for your node. Send, cargo and mining control are not in this version.</li>
         </ul>
-        <p class="note">An assistant would not get a blank cheque: it stays inert until you grant permission for a session and cannot exceed the limits you set. Treat this as beta until it has been used in the wild.</p>
+        <p class="note">QBot talks only to your local node, and only to read. It cannot send coins, mine, or see your password.</p>
       </section>
 
       <section id="links">
@@ -453,6 +470,8 @@ rpcport=51213
           <li>Block Explorer: <a href="https://explorer.q512.dev">https://explorer.q512.dev</a></li>
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
           <li>Release v1.0.1: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.1</a></li>
+          <li>QBot: <a href="https://github.com/Q512-Dev/qbot">https://github.com/Q512-Dev/qbot</a></li>
+          <li>QBot v0.1.2: <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2</a></li>
           <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
           <li>Genesis hash: <span class="hash">442d0e84e0796b395871a6030b0fdc1a1f154103fa381bfa9751894da8b38338</span></li>
           <li>Built-in seed: <code>167.99.161.89:51212</code></li>
