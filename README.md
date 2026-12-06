@@ -156,6 +156,13 @@ firewall rule in step 2.
 Privacy: anyone can see a public node's IP address, so use a VPS if you do
 not want to show your home IP.
 
+**Inbound limits (v1.0.2+):** a node accepts up to 125 inbound peers, at most
+8 from one IP (`maxinbound=` / `maxinboundperip=` in `q512.conf`, or
+`--maxinbound=` / `--maxinboundperip=`). When it is full, a newcomer still
+gets in and the least useful inbound peer is dropped, so new nodes can always
+join. See [docs/seed-node.md](docs/seed-node.md) for the details and the
+seed profile.
+
 ### Your wallet file and the one-folder layout
 
 Q512 does not use `%APPDATA%` or `~/.q512` like Bitcoin's `wallet.dat`.
