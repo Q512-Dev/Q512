@@ -21,10 +21,31 @@ namespace q512 {
 
 class Mempool;
 
-inline constexpr std::size_t P2P_MAX_ACTIVE_PEERS = 64;
-inline constexpr std::size_t P2P_MAX_INBOUND_PEERS = 48;
+/* Inbound capacity (v1.0.2). maxinbound= / --maxinbound= and
+   maxinboundperip= / --maxinboundperip= override these. When the inbound
+   slots are full a newcomer is still admitted and the lowest-value inbound
+   peer is evicted (see SelectInboundEvictionVictim), so new nodes can always
+   get in. v1.0.0/v1.0.1 used a fixed 48 with no eviction. */
+inline constexpr std::size_t P2P_MAX_INBOUND_PEERS = 125;
 inline constexpr std::size_t P2P_MAX_OUTBOUND_PEERS = 12;
 inline constexpr std::size_t P2P_MAX_INBOUND_PER_SOURCE = 8;
+inline constexpr std::size_t P2P_MAX_ACTIVE_PEERS =
+    P2P_MAX_INBOUND_PEERS + P2P_MAX_OUTBOUND_PEERS + 4;
+/* Hard ceilings accepted from the command line / config file. */
+inline constexpr std::size_t P2P_MAX_INBOUND_CEILING = 1000;
+/* Eviction never touches this many of the longest-connected handshaken
+   inbound peers, nor this many of the peers that most recently gave us a
+   new block, nor anyone connected or (while still syncing) asking for data
+   within the grace period. */
+inline constexpr std::size_t P2P_EVICTION_PROTECT_LONGEST = 4;
+inline constexpr std::size_t P2P_EVICTION_PROTECT_BEST = 4;
+inline constexpr int P2P_EVICTION_ACTIVE_GRACE_MILLISECONDS = 60'000;
+/* Inbound reject/eviction log lines are rate-limited to one per window. */
+inline constexpr int P2P_LOG_RATE_LIMIT_MILLISECONDS = 30'000;
+/* An outbound peer that closes before the handshake (e.g. a full v1.0.1
+   seed) is re-dialled after a growing delay: 10 s, 20 s, 40 s, 60 s... */
+inline constexpr int P2P_RECONNECT_BACKOFF_INITIAL_MILLISECONDS = 10'000;
+inline constexpr int P2P_RECONNECT_BACKOFF_MAX_MILLISECONDS = 60'000;
 inline constexpr std::size_t P2P_MAX_ORPHAN_BLOCKS = 128;
 inline constexpr std::size_t P2P_MAX_ADDR_PER_MESSAGE = 32;
 inline constexpr std::size_t P2P_MAX_KNOWN_ADDRESSES = 1024;
@@ -67,7 +88,42 @@ struct P2PTransportLimits
     int behind_rotate_milliseconds{P2P_BEHIND_ROTATE_MILLISECONDS};
     int no_peers_mining_pause_milliseconds{P2P_NO_PEERS_MINING_PAUSE_MILLISECONDS};
     int behind_mining_grace_milliseconds{P2P_BEHIND_MINING_GRACE_MILLISECONDS};
+    std::size_t eviction_protect_longest{P2P_EVICTION_PROTECT_LONGEST};
+    std::size_t eviction_protect_best{P2P_EVICTION_PROTECT_BEST};
+    int eviction_active_grace_milliseconds{P2P_EVICTION_ACTIVE_GRACE_MILLISECONDS};
+    int log_rate_limit_milliseconds{P2P_LOG_RATE_LIMIT_MILLISECONDS};
+    int reconnect_backoff_initial_milliseconds{P2P_RECONNECT_BACKOFF_INITIAL_MILLISECONDS};
+    int reconnect_backoff_max_milliseconds{P2P_RECONNECT_BACKOFF_MAX_MILLISECONDS};
 };
+
+/* Limits for a node accepting max_inbound inbound peers, at most
+   max_per_source of them from one IP. Keeps the active total consistent. */
+P2PTransportLimits MakeTransportLimits(
+    std::size_t max_inbound,
+    std::size_t max_per_source);
+
+/* One inbound peer as seen by the eviction policy. */
+struct InboundEvictionCandidate
+{
+    std::size_t id{0};
+    std::string source{};               /* remote IP (no port) */
+    bool handshaken{false};
+    bool synced{false};                 /* at or near our tip */
+    std::int64_t connected_ms{0};
+    std::int64_t last_request_ms{0};    /* last getheaders/getblocks/getdata */
+    std::int64_t last_block_ms{0};      /* last new block it gave us (0 = never) */
+};
+
+/* Picks the inbound peer to drop so a newcomer can take its slot, or -1 when
+   every peer is protected. Protected: the longest-connected handshaken
+   peers, the peers that most recently gave us a new block, and anyone
+   connected within the grace period or still syncing from us. Among the
+   rest, prefers an IP with several connections, then synced idle peers,
+   then the idlest, then the youngest. Pure function, unit-tested. */
+long SelectInboundEvictionVictim(
+    const std::vector<InboundEvictionCandidate>& candidates,
+    std::int64_t now_ms,
+    const P2PTransportLimits& limits);
 
 /* Network-side view of whether this node is following the best chain. */
 struct P2PSyncStatus
@@ -173,6 +229,21 @@ public:
 
     std::size_t GetTransactionAdmissionAttemptCount() const noexcept;
 
+    /* Inbound connections refused (per-IP cap or all peers protected) and
+       inbound peers evicted to admit a newcomer, since start. */
+    std::uint64_t GetInboundRejectCount() const noexcept;
+    std::uint64_t GetInboundEvictionCount() const noexcept;
+
+    /* Milliseconds until an outbound endpoint that dropped us before the
+       handshake may be re-dialled (0 = now). */
+    std::int64_t GetReconnectDelayMilliseconds(
+        const NetworkEndpoint& endpoint) const;
+
+    const P2PTransportLimits& GetTransportLimits() const noexcept
+    {
+        return transport_limits_;
+    }
+
 private:
     struct Peer;
 
@@ -277,6 +348,10 @@ private:
     bool PeerHousekeeping(
         const std::shared_ptr<Peer>& peer);
 
+    void NoteLocatorHeight(
+        const std::shared_ptr<Peer>& peer,
+        const BlockLocatorRequest& request);
+
     void NotePeerHeight(
         const std::shared_ptr<Peer>& peer,
         const BlockHash& hash);
@@ -342,6 +417,30 @@ private:
     bool mining_gate_logged_{false};
     std::string last_gate_reason_{};
     std::int64_t last_confirm_ms_{0};
+
+    struct RateLimitedLog
+    {
+        std::int64_t last_ms{0};
+        std::uint64_t suppressed{0};
+    };
+    void LogRateLimited(RateLimitedLog& log, const std::string& message);
+    void NoteOutboundEarlyDrop(const std::shared_ptr<Peer>& peer);
+    void NoteOutboundHandshake(const std::shared_ptr<Peer>& peer);
+    bool ReconnectAllowed(const std::string& endpoint) const;
+
+    std::mutex log_mutex_;
+    RateLimitedLog reject_log_{};
+    RateLimitedLog evict_log_{};
+    std::atomic<std::uint64_t> inbound_rejects_{0};
+    std::atomic<std::uint64_t> inbound_evictions_{0};
+
+    struct ReconnectState
+    {
+        unsigned failures{0};
+        std::int64_t next_ms{0};
+    };
+    mutable std::mutex reconnect_mutex_;
+    std::map<std::string, ReconnectState> reconnect_{};
 
     mutable std::mutex orphan_mutex_;
     std::map<BlockHash, Block> orphans_{};

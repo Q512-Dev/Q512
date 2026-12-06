@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Q512 VERSION 1.0.1 LANGUAGES CXX)
+project(Q512 VERSION 1.0.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -482,6 +482,10 @@ set_tests_properties(q512_p2p_ipv6_integration_tests PROPERTIES SKIP_RETURN_CODE
 add_executable(q512_p2p_limits_tests tests/unit/p2p_limits_tests.cpp)
 target_link_libraries(q512_p2p_limits_tests PRIVATE q512_core)
 add_test(NAME q512_p2p_limits_tests COMMAND q512_p2p_limits_tests)
+add_executable(q512_p2p_eviction_tests tests/unit/p2p_eviction_tests.cpp)
+target_link_libraries(q512_p2p_eviction_tests PRIVATE q512_core)
+add_test(NAME q512_p2p_eviction_tests COMMAND q512_p2p_eviction_tests)
+set_tests_properties(q512_p2p_eviction_tests PROPERTIES TIMEOUT 60)
 
 add_executable(q512_p2p_transaction_gating_tests tests/unit/p2p_transaction_gating_tests.cpp)
 target_link_libraries(q512_p2p_transaction_gating_tests PRIVATE q512_core)

@@ -450,6 +450,15 @@ struct P2PServer::Peer
     std::atomic<bool> hello_received{false};
     std::atomic<bool> hello_sent{false};
 
+    /* Inbound capacity bookkeeping (v1.0.2). */
+    std::atomic<bool> evicting{false};         /* chosen for eviction; being shut down */
+    std::atomic<bool> any_message{false};      /* the peer sent at least one message */
+    std::atomic<bool> self_link{false};        /* outbound link that turned out to be us */
+    std::int64_t connected_ms{0};              /* set before the worker starts */
+    std::atomic<std::int64_t> last_request_ms{0};
+    std::atomic<std::int64_t> last_block_ms{0};
+    std::atomic<std::uint64_t> locator_height{0};  /* best of our blocks it says it has */
+
     bool inventory_requested{false};
     BlockLocatorRequest inventory_request{};
 
@@ -954,6 +963,16 @@ bool P2PServer::AddPeer(
     peer->inbound = inbound;
     peer->send_timeout_ms = transport_limits_.send_timeout_milliseconds;
     peer->last_receive_ms = SteadyMilliseconds();
+    peer->connected_ms = peer->last_receive_ms;
+    peer->last_request_ms = peer->connected_ms;
+
+    /* Read before taking the peer locks (chain and peer locks are never
+       held together). Only the eviction policy uses it. */
+    std::uint64_t local_height = 0;
+    if (inbound) {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        local_height = chain_.Height();
+    }
     peer->last_poll = std::chrono::steady_clock::now();
     net::SetSendTimeout(fd, peer->send_timeout_ms);
     net::EnableKeepAlive(fd);
@@ -1020,36 +1039,106 @@ bool P2PServer::AddPeer(
 
     ReapCompletedPeerWorkersLocked();
 
-    if (peers_.size() >= transport_limits_.max_active_peers) {
-        CloseSocket(fd);
-        peer->fd = -1;
-        return false;
-    }
-
-    if (inbound) {
-        std::size_t inbound_count = 0;
-        std::size_t source_count = 0;
-        for (const auto& current : peers_) {
-            if (!current || current->fd < 0 || !current->inbound) continue;
+    std::size_t active_count = 0;
+    std::size_t inbound_count = 0;
+    std::size_t source_count = 0;
+    std::size_t outbound_count = 0;
+    for (const auto& current : peers_) {
+        if (!current || current->fd < 0 || current->evicting) continue;
+        ++active_count;
+        if (current->inbound) {
             ++inbound_count;
             if (current->source_address == peer->source_address) ++source_count;
         }
-        if (inbound_count >= transport_limits_.max_inbound_peers ||
-            source_count >= transport_limits_.max_inbound_per_source) {
+        else {
+            ++outbound_count;
+        }
+    }
+
+    if (inbound) {
+        if (source_count >= transport_limits_.max_inbound_per_source) {
+            ++inbound_rejects_;
+            LogRateLimited(
+                reject_log_,
+                "P2P inbound: refused " + peer->address + ": " +
+                    std::to_string(source_count) +
+                    " connections from that IP already (maxinboundperip=" +
+                    std::to_string(transport_limits_.max_inbound_per_source) + ")");
             CloseSocket(fd);
             peer->fd = -1;
             return false;
         }
+        if (inbound_count >= transport_limits_.max_inbound_peers ||
+            active_count >= transport_limits_.max_active_peers) {
+            const std::int64_t now_ms = SteadyMilliseconds();
+            std::vector<InboundEvictionCandidate> candidates;
+            std::vector<std::shared_ptr<Peer>> candidate_peers;
+            for (const auto& current : peers_) {
+                if (!current || current->fd < 0 || current->evicting ||
+                    !current->inbound) {
+                    continue;
+                }
+                InboundEvictionCandidate candidate;
+                candidate.id = candidate_peers.size();
+                candidate.source = current->source_address;
+                candidate.handshaken = current->hello_received;
+                const std::uint64_t height = std::max<std::uint64_t>(
+                    std::max<std::uint64_t>(current->claimed_height, current->verified_height),
+                    current->locator_height);
+                candidate.synced = candidate.handshaken && height + 1 >= local_height;
+                candidate.connected_ms = current->connected_ms;
+                candidate.last_request_ms = current->last_request_ms;
+                candidate.last_block_ms = current->last_block_ms;
+                candidates.push_back(candidate);
+                candidate_peers.push_back(current);
+            }
+            const long victim_index =
+                SelectInboundEvictionVictim(candidates, now_ms, transport_limits_);
+            if (victim_index < 0) {
+                ++inbound_rejects_;
+                LogRateLimited(
+                    reject_log_,
+                    "P2P inbound: refused " + peer->address + ": all " +
+                        std::to_string(inbound_count) +
+                        " inbound slots are busy with protected peers (maxinbound=" +
+                        std::to_string(transport_limits_.max_inbound_peers) + ")");
+                CloseSocket(fd);
+                peer->fd = -1;
+                return false;
+            }
+            const auto& chosen = candidates[static_cast<std::size_t>(victim_index)];
+            const auto& victim = candidate_peers[static_cast<std::size_t>(victim_index)];
+            std::size_t group = 0;
+            for (const auto& other : candidates) {
+                if (other.source == chosen.source) ++group;
+            }
+            const std::int64_t idle_seconds =
+                std::max<std::int64_t>(0, now_ms - chosen.last_request_ms) / 1000;
+            std::string why;
+            if (group > 1) {
+                why = "one of " + std::to_string(group) + " connections from its IP";
+            }
+            else if (chosen.synced) {
+                why = "synced, idle " + std::to_string(idle_seconds) + " s";
+            }
+            else {
+                why = "idle " + std::to_string(idle_seconds) + " s";
+            }
+            victim->evicting = true;
+            ShutdownSocket(victim->fd);
+            ++inbound_evictions_;
+            LogRateLimited(
+                evict_log_,
+                "P2P inbound: slots full (" + std::to_string(inbound_count) + "/" +
+                    std::to_string(transport_limits_.max_inbound_peers) +
+                    "); evicted " + victim->address + " (" + why + ") to admit " +
+                    peer->address);
+        }
     }
     else {
-        std::size_t outbound_count = 0;
-        for (const auto& current : peers_) {
-            if (current && current->fd >= 0 && !current->inbound) {
-                ++outbound_count;
-            }
-        }
-        if (transport_limits_.max_outbound_peers != 0 &&
-            outbound_count >= transport_limits_.max_outbound_peers) {
+        if (active_count >= transport_limits_.max_active_peers ||
+            (transport_limits_.max_outbound_peers != 0 &&
+             outbound_count >= transport_limits_.max_outbound_peers)) {
             CloseSocket(fd);
             peer->fd = -1;
             return false;
@@ -1309,6 +1398,7 @@ bool P2PServer::IsSelfConnection(
                 !current->local_address.empty() &&
                 current->local_address == inbound_endpoint) {
                 self_address = current->address;
+                current->self_link = true;
                 ShutdownSocket(current->fd);
                 break;
             }
@@ -1887,6 +1977,13 @@ bool P2PServer::HandleMessage(
     const std::string& command,
     const Bytes& payload)
 {
+    peer->any_message = true;
+    /* Block transfer requests mark a peer as busy for eviction purposes; the
+       30 s getheaders tip poll every synced peer sends does not. */
+    if (command == "getblocks" || command == "getdata") {
+        peer->last_request_ms = SteadyMilliseconds();
+    }
+
     if (command == "hello") {
 
         std::uint32_t version = 0;
@@ -1925,8 +2022,11 @@ bool P2PServer::HandleMessage(
             local_tip = chain_.Tip();
         }
 
-        peer->hello_received = true;
+        const bool first_hello = !peer->hello_received.exchange(true);
         peer->claimed_height = height;
+        if (first_hello && !peer->inbound) {
+            NoteOutboundHandshake(peer);
+        }
         if (tip == local_tip) {
             peer->verified_height = height;
             peer->height_verified = true;
@@ -1963,6 +2063,7 @@ bool P2PServer::HandleMessage(
         if (!DeserializeBlockLocatorRequest(payload, request)) {
             return false;
         }
+        NoteLocatorHeight(peer, request);
         return SendHeaders(peer, request);
     }
 
@@ -2075,6 +2176,7 @@ bool P2PServer::HandleMessage(
             return false;
         }
 
+        NoteLocatorHeight(peer, request);
         return SendInventory(
             peer,
             request);
@@ -2298,6 +2400,7 @@ bool P2PServer::HandleMessage(
 
             if (result ==
                 BlockProcessingResult::Accepted) {
+                peer->last_block_ms = SteadyMilliseconds();
                 peer->pending_inventory_made_progress = true;
                 peer->request_started = std::chrono::steady_clock::now();
                 NotePeerHeight(peer, BlockHashOf(blocks[i]));
@@ -2390,6 +2493,7 @@ bool P2PServer::HandleMessage(
 
         if (result ==
             BlockProcessingResult::Accepted) {
+            peer->last_block_ms = SteadyMilliseconds();
             if (became_tip) {
                 BroadcastBlockExcept(
                     block,
@@ -2422,6 +2526,7 @@ void P2PServer::PeerLoop(
     std::shared_ptr<Peer> peer)
 {
     if (!SendHello(peer)) {
+        NoteOutboundEarlyDrop(peer);
         ClosePeer(peer);
         return;
     }
@@ -2477,7 +2582,167 @@ void P2PServer::PeerLoop(
         }
     }
 
+    NoteOutboundEarlyDrop(peer);
     ClosePeer(peer);
+}
+
+void P2PServer::NoteOutboundEarlyDrop(
+    const std::shared_ptr<Peer>& peer)
+{
+    if (!peer || peer->inbound || peer->hello_received || peer->any_message ||
+        peer->self_link) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+        if (!running_) {
+            return;
+        }
+    }
+    unsigned failures = 0;
+    std::int64_t delay = 0;
+    {
+        std::lock_guard<std::mutex> lock(reconnect_mutex_);
+        auto& state = reconnect_[peer->address];
+        failures = ++state.failures;
+        delay = transport_limits_.reconnect_backoff_initial_milliseconds;
+        for (unsigned i = 1; i < failures && delay < transport_limits_.reconnect_backoff_max_milliseconds; ++i) {
+            delay *= 2;
+        }
+        delay = std::min<std::int64_t>(delay, transport_limits_.reconnect_backoff_max_milliseconds);
+        state.next_ms = SteadyMilliseconds() + delay;
+    }
+    std::cout << "P2P: " << peer->address
+              << " dropped us before the handshake (it may be full); retrying in "
+              << (delay + 999) / 1000 << " s";
+    if (failures > 1) {
+        std::cout << " (attempt " << failures << ")";
+    }
+    std::cout << '\n';
+}
+
+void P2PServer::NoteOutboundHandshake(
+    const std::shared_ptr<Peer>& peer)
+{
+    {
+        std::lock_guard<std::mutex> lock(reconnect_mutex_);
+        reconnect_.erase(peer->address);
+    }
+    std::cout << "connected to " << peer->address
+              << " (handshake done, peer height " << peer->claimed_height.load() << ")\n";
+}
+
+bool P2PServer::ReconnectAllowed(
+    const std::string& endpoint) const
+{
+    std::lock_guard<std::mutex> lock(reconnect_mutex_);
+    const auto found = reconnect_.find(endpoint);
+    return found == reconnect_.end() || SteadyMilliseconds() >= found->second.next_ms;
+}
+
+std::int64_t P2PServer::GetReconnectDelayMilliseconds(
+    const NetworkEndpoint& endpoint) const
+{
+    std::lock_guard<std::mutex> lock(reconnect_mutex_);
+    const auto found = reconnect_.find(RenderEndpoint(endpoint));
+    if (found == reconnect_.end()) return 0;
+    return std::max<std::int64_t>(0, found->second.next_ms - SteadyMilliseconds());
+}
+
+void P2PServer::LogRateLimited(
+    RateLimitedLog& log,
+    const std::string& message)
+{
+    std::lock_guard<std::mutex> lock(log_mutex_);
+    const std::int64_t now = SteadyMilliseconds();
+    if (log.last_ms != 0 && now - log.last_ms < transport_limits_.log_rate_limit_milliseconds) {
+        ++log.suppressed;
+        return;
+    }
+    std::cout << message;
+    if (log.suppressed != 0) {
+        std::cout << " [" << log.suppressed << " similar in the last "
+                  << (now - log.last_ms) / 1000 << " s]";
+    }
+    std::cout << '\n';
+    log.last_ms = now;
+    log.suppressed = 0;
+}
+
+std::uint64_t P2PServer::GetInboundRejectCount() const noexcept
+{
+    return inbound_rejects_.load();
+}
+
+std::uint64_t P2PServer::GetInboundEvictionCount() const noexcept
+{
+    return inbound_evictions_.load();
+}
+
+P2PTransportLimits MakeTransportLimits(
+    std::size_t max_inbound,
+    std::size_t max_per_source)
+{
+    P2PTransportLimits limits;
+    limits.max_inbound_peers = std::max<std::size_t>(1, max_inbound);
+    limits.max_inbound_per_source =
+        std::max<std::size_t>(1, std::min(max_per_source, limits.max_inbound_peers));
+    limits.max_active_peers = limits.max_inbound_peers + limits.max_outbound_peers + 4;
+    return limits;
+}
+
+long SelectInboundEvictionVictim(
+    const std::vector<InboundEvictionCandidate>& candidates,
+    std::int64_t now_ms,
+    const P2PTransportLimits& limits)
+{
+    const std::size_t n = candidates.size();
+    std::vector<bool> protect(n, false);
+
+    /* Recently connected, or still syncing from us: keep. */
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& c = candidates[i];
+        if (now_ms - c.connected_ms < limits.eviction_active_grace_milliseconds) protect[i] = true;
+        if (!c.synced && now_ms - c.last_request_ms < limits.eviction_active_grace_milliseconds) protect[i] = true;
+    }
+
+    /* The longest-connected handshaken peers. */
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < n; ++i) if (candidates[i].handshaken) order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return candidates[a].connected_ms < candidates[b].connected_ms;
+    });
+    for (std::size_t k = 0; k < order.size() && k < limits.eviction_protect_longest; ++k) protect[order[k]] = true;
+
+    /* The peers that most recently gave us a new block. */
+    order.clear();
+    for (std::size_t i = 0; i < n; ++i) if (candidates[i].last_block_ms > 0) order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return candidates[a].last_block_ms > candidates[b].last_block_ms;
+    });
+    for (std::size_t k = 0; k < order.size() && k < limits.eviction_protect_best; ++k) protect[order[k]] = true;
+
+    std::map<std::string, std::size_t> group;
+    for (const auto& c : candidates) ++group[c.source];
+
+    long best = -1;
+    auto worse = [&](std::size_t a, std::size_t b) {   /* true if a should go before b */
+        const auto& x = candidates[a];
+        const auto& y = candidates[b];
+        const std::size_t gx = group[x.source], gy = group[y.source];
+        if ((gx > 1) != (gy > 1)) return gx > 1;
+        if (gx != gy) return gx > gy;
+        const bool ix = x.synced;
+        const bool iy = y.synced;
+        if (ix != iy) return ix;
+        if (x.last_request_ms != y.last_request_ms) return x.last_request_ms < y.last_request_ms;
+        return x.connected_ms > y.connected_ms;
+    };
+    for (std::size_t i = 0; i < n; ++i) {
+        if (protect[i]) continue;
+        if (best < 0 || worse(i, static_cast<std::size_t>(best))) best = static_cast<long>(i);
+    }
+    return best < 0 ? -1 : static_cast<long>(candidates[static_cast<std::size_t>(best)].id);
 }
 
 void P2PServer::BroadcastBlock(
@@ -2775,6 +3040,25 @@ void P2PServer::ProcessOrphans(const BlockHash& parent)
             StoreOrphan(block);
         }
     }
+}
+
+void P2PServer::NoteLocatorHeight(
+    const std::shared_ptr<Peer>& peer,
+    const BlockLocatorRequest& request)
+{
+    /* Only feeds the inbound eviction policy ("is this peer synced?");
+       never the mining gate or tip following. */
+    std::uint64_t best = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        std::uint64_t height = 0;
+        if (chain_.GetIndexedBlockHeight(request.start_after, height)) best = height;
+        if (!request.locator.empty() &&
+            chain_.GetIndexedBlockHeight(request.locator.front(), height)) {
+            best = std::max(best, height);
+        }
+    }
+    if (best > peer->locator_height.load()) peer->locator_height = best;
 }
 
 void P2PServer::NotePeerHeight(
@@ -3100,9 +3384,12 @@ std::size_t P2PServer::MaintainConnections()
         if (is_self(endpoint)) {
             continue;
         }
+        if (!ReconnectAllowed(RenderEndpoint(endpoint))) {
+            continue;
+        }
         bool newly = false;
+        /* "connected to" is logged once the handshake completes. */
         if (Connect(endpoint, newly) && newly) {
-            std::cout << "connected to " << RenderEndpoint(endpoint) << '\n';
             ++made;
         }
     }
@@ -3131,11 +3418,13 @@ std::size_t P2PServer::MaintainConnections()
                 continue;
             }
         }
+        if (!ReconnectAllowed(key)) {
+            continue;
+        }
         ++dials;
         bool newly = false;
         if (Connect(endpoint, newly)) {
             if (newly) {
-                std::cout << "connected to " << key << " (addr gossip)\n";
                 ++made;
             }
         }

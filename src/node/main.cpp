@@ -46,6 +46,10 @@ struct Config
     bool use_seeds{true};            // --no-seeds / seeds=0 skip the built-in seed list
     bool mine_without_peers{false};  // --mine-without-peers / minewithoutpeers=1
     bool upnp{false};                // --upnp / upnp=1: opt-in router port mapping
+    std::size_t max_inbound{q512::P2P_MAX_INBOUND_PEERS};          // --maxinbound / maxinbound=
+    std::size_t max_inbound_per_ip{q512::P2P_MAX_INBOUND_PER_SOURCE}; // --maxinboundperip / maxinboundperip=
+    bool max_inbound_set{false};
+    bool max_inbound_per_ip_set{false};
 #if Q512_ENABLE_PROVISIONAL_MAINNET
     bool allow_provisional_mainnet{false};
 #endif
@@ -64,6 +68,22 @@ void PrintHash(
     }
 
     std::cout << std::dec;
+}
+
+bool ParseLimit(
+    const std::string& text,
+    std::size_t minimum,
+    std::size_t maximum,
+    std::size_t& out)
+{
+    if (text.empty() || text.size() > 6 ||
+        text.find_first_not_of("0123456789") != std::string::npos) {
+        return false;
+    }
+    const std::size_t value = static_cast<std::size_t>(std::stoul(text));
+    if (value < minimum || value > maximum) return false;
+    out = value;
+    return true;
 }
 
 bool ParseArguments(
@@ -94,6 +114,10 @@ bool ParseArguments(
                 << "  --no-seeds    do not dial the built-in seed node(s)\n"
                 << "  --mine-without-peers   let getblocktemplate serve work with no peers\n"
                 << "  --upnp        ask the router (UPnP) to forward the P2P port; off by default\n"
+                << "  --maxinbound=N        inbound peer slots (default "
+                << q512::P2P_MAX_INBOUND_PEERS << "; when full, the least useful peer is evicted)\n"
+                << "  --maxinboundperip=N   inbound connections allowed from one IP (default "
+                << q512::P2P_MAX_INBOUND_PER_SOURCE << ")\n"
 #if Q512_ENABLE_PROVISIONAL_MAINNET
                 << "  --development-allow-provisional-mainnet\n"
 #endif
@@ -229,6 +253,26 @@ bool ParseArguments(
             continue;
         }
 
+        if (argument.rfind("--maxinbound=", 0) == 0) {
+            if (!ParseLimit(argument.substr(13), 1, q512::P2P_MAX_INBOUND_CEILING, config.max_inbound)) {
+                std::cerr << "ERROR: invalid --maxinbound value; expected 1-"
+                          << q512::P2P_MAX_INBOUND_CEILING << '\n';
+                return false;
+            }
+            config.max_inbound_set = true;
+            continue;
+        }
+
+        if (argument.rfind("--maxinboundperip=", 0) == 0) {
+            if (!ParseLimit(argument.substr(18), 1, q512::P2P_MAX_INBOUND_CEILING, config.max_inbound_per_ip)) {
+                std::cerr << "ERROR: invalid --maxinboundperip value; expected 1-"
+                          << q512::P2P_MAX_INBOUND_CEILING << '\n';
+                return false;
+            }
+            config.max_inbound_per_ip_set = true;
+            continue;
+        }
+
         if (argument == "--no-seeds") {
             config.use_seeds = false;
             continue;
@@ -332,6 +376,18 @@ bool LoadConfFile(Config& config)
         }
         else if (key == "upnp") {
             config.upnp = value == "1" || value == "true" || value == "yes";
+        }
+        else if (key == "maxinbound" || key == "maxinboundperip") {
+            const bool per_ip = key == "maxinboundperip";
+            std::size_t parsed = 0;
+            if (!ParseLimit(value, 1, q512::P2P_MAX_INBOUND_CEILING, parsed)) {
+                std::cerr << "ERROR: " << path << ':' << number << ": invalid " << key
+                          << " (expected 1-" << q512::P2P_MAX_INBOUND_CEILING << ")\n";
+                return false;
+            }
+            // Command-line values win over the file.
+            if (per_ip && !config.max_inbound_per_ip_set) config.max_inbound_per_ip = parsed;
+            if (!per_ip && !config.max_inbound_set) config.max_inbound = parsed;
         }
         else if (key == "minewithoutpeers") {
             config.mine_without_peers = value == "1" || value == "true" || value == "yes";
@@ -649,7 +705,8 @@ int main(
 
             return result;
         },
-        &mempool);
+        &mempool,
+        q512::MakeTransportLimits(config.max_inbound, config.max_inbound_per_ip));
 
     if (!p2p.Start(
             config.p2p_port)) {
@@ -665,7 +722,11 @@ int main(
     std::cout
         << "P2P listening on "
         << config.p2p_port
-        << '\n';
+        << " (maxinbound="
+        << p2p.GetTransportLimits().max_inbound_peers
+        << ", maxinboundperip="
+        << p2p.GetTransportLimits().max_inbound_per_source
+        << ")\n";
 
     q512::RPCServer rpc(
         db,
@@ -734,11 +795,12 @@ int main(
                  ++attempt) {
 
                 if (p2p.Connect(endpoint)) {
+                    // TCP is up; "connected to" is logged after the handshake.
                     connected = true;
                     std::cout
-                        << "connected to "
+                        << "dialled "
                         << q512::RenderEndpoint(endpoint)
-                        << '\n';
+                        << "; waiting for the handshake\n";
                     break;
                 }
 
