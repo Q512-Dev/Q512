@@ -163,6 +163,11 @@ gets in and the least useful inbound peer is dropped, so new nodes can always
 join. See [docs/seed-node.md](docs/seed-node.md) for the details and the
 seed profile.
 
+**Peer discovery (v1.0.3):** a node ignores private, loopback and hostname
+addresses from gossip, advertises at most 4 addresses it has actually reached,
+and (by default) probes inbound peers back to see if they accept connections.
+`--no-probeback` turns probe-back off. See [docs/seed-node.md](docs/seed-node.md).
+
 ### Your wallet file and the one-folder layout
 
 Q512 does not use `%APPDATA%` or `~/.q512` like Bitcoin's `wallet.dat`.
