@@ -385,6 +385,31 @@ inline bool SetIoTimeouts(int fd, int timeout_milliseconds) noexcept
 #endif
 }
 
+// Process id, used by tests to pick per-process ports and temp paths.
+inline unsigned long TestProcessId() noexcept
+{
+#ifdef _WIN32
+    return static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(::getpid());
+#endif
+}
+
+// Waits up to timeout_milliseconds for fd to become readable (or accept
+// ready). Returns >0 ready, 0 timeout, <0 error. Replaces select(), whose
+// fd_set cannot hold Winsock handles as ints.
+inline int WaitReadable(int fd, int timeout_milliseconds) noexcept
+{
+    PollFd descriptor{};
+#ifdef _WIN32
+    descriptor.fd = ToSocket(fd);
+#else
+    descriptor.fd = fd;
+#endif
+    descriptor.events = POLLIN;
+    return Poll(&descriptor, 1, timeout_milliseconds);
+}
+
 // Shutting down a listening socket wakes a blocked accept() on Linux but not
 // on Windows, where only closing the handle does.
 inline constexpr bool SHUTDOWN_WAKES_ACCEPT =

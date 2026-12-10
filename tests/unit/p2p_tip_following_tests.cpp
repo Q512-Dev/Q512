@@ -11,11 +11,7 @@
  */
 #include "test_require.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "compat/net.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -162,31 +158,31 @@ public:
     BlackholeRelay(std::uint16_t listen_port, std::uint16_t target_port)
         : target_port_(target_port)
     {
-        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        listen_fd_ = q512::net::Socket(AF_INET, SOCK_STREAM, 0);
         const int on = 1;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        q512::net::SetSockOpt(listen_fd_, SOL_SOCKET, q512::net::REUSE_ADDRESS_OPTION, &on, sizeof on);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(listen_port);
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        Q512_REQUIRE(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
-        Q512_REQUIRE(::listen(listen_fd_, 8) == 0);
+        Q512_REQUIRE(q512::net::Bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+        Q512_REQUIRE(q512::net::Listen(listen_fd_, 8) == 0);
         accept_thread_ = std::thread([this] { AcceptLoop(); });
     }
 
     ~BlackholeRelay()
     {
         stop_ = true;
-        ::shutdown(listen_fd_, SHUT_RDWR);
-        ::close(listen_fd_);
+        q512::net::Shutdown(listen_fd_, SHUT_RDWR);
+        q512::net::Close(listen_fd_);
         if (accept_thread_.joinable()) accept_thread_.join();
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto& flow : flows_) {
-            ::shutdown(flow->a, SHUT_RDWR);
-            ::shutdown(flow->b, SHUT_RDWR);
+            q512::net::Shutdown(flow->a, SHUT_RDWR);
+            q512::net::Shutdown(flow->b, SHUT_RDWR);
         }
         for (auto& thread : threads_) if (thread.joinable()) thread.join();
-        for (auto& flow : flows_) { ::close(flow->a); ::close(flow->b); }
+        for (auto& flow : flows_) { q512::net::Close(flow->a); q512::net::Close(flow->b); }
     }
 
     /* Existing flows stop forwarding (and stop reading); sockets stay open. */
@@ -208,19 +204,19 @@ private:
     void AcceptLoop()
     {
         while (!stop_) {
-            const int client = ::accept(listen_fd_, nullptr, nullptr);
+            const int client = q512::net::Accept(listen_fd_, nullptr, nullptr);
             if (client < 0) {
                 if (stop_) return;
                 continue;
             }
-            const int upstream = ::socket(AF_INET, SOCK_STREAM, 0);
+            const int upstream = q512::net::Socket(AF_INET, SOCK_STREAM, 0);
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_port = htons(target_port_);
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            if (::connect(upstream, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) {
-                ::close(client);
-                ::close(upstream);
+            if (q512::net::Connect(upstream, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) {
+                q512::net::Close(client);
+                q512::net::Close(upstream);
                 continue;
             }
             auto flow = std::make_shared<Flow>();
@@ -241,18 +237,17 @@ private:
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;
             }
-            pollfd descriptor{from, POLLIN, 0};
-            const int ready = ::poll(&descriptor, 1, 100);
+            const int ready = q512::net::WaitReadable(from, 100);
             if (ready <= 0) continue;
-            const ssize_t got = ::recv(from, buffer, sizeof buffer, 0);
+            const ssize_t got = q512::net::Recv(from, buffer, sizeof buffer, 0);
             if (got <= 0) {
-                if (!flow->dead) { ::shutdown(to, SHUT_RDWR); }
+                if (!flow->dead) { q512::net::Shutdown(to, SHUT_RDWR); }
                 return;
             }
             if (flow->dead) continue;
             ssize_t sent = 0;
             while (sent < got) {
-                const ssize_t n = ::send(to, buffer + sent, static_cast<std::size_t>(got - sent), MSG_NOSIGNAL);
+                const ssize_t n = q512::net::Send(to, buffer + sent, static_cast<std::size_t>(got - sent), MSG_NOSIGNAL);
                 if (n <= 0) return;
                 sent += n;
             }
@@ -351,7 +346,7 @@ static void MissedRelayIsPolled(const std::string& root, std::uint16_t base)
 
 int main()
 {
-    const auto pid = static_cast<unsigned>(getpid());
+    const auto pid = static_cast<unsigned>(q512::net::TestProcessId());
     const auto base = static_cast<std::uint16_t>(30000 + (pid % 5000) * 6);
     const std::string root =
         (std::filesystem::temp_directory_path() / ("q512-tipfollow-" + std::to_string(pid))).string();

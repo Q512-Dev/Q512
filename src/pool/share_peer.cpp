@@ -1,17 +1,10 @@
+#include "compat/net.hpp"
 #include "pool/share_peer.hpp"
 
 #include <algorithm>
-#include <arpa/inet.h>
 #include <chrono>
 #include <cstring>
 #include <cerrno>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 namespace q512::pool {
 namespace {
@@ -21,8 +14,8 @@ constexpr int SOCKET_TIMEOUT_SECONDS = 2;
 void CloseSocket(int descriptor)
 {
     if (descriptor >= 0) {
-        shutdown(descriptor, SHUT_RDWR);
-        close(descriptor);
+        q512::net::Shutdown(descriptor, SHUT_RDWR);
+        q512::net::Close(descriptor);
     }
 }
 
@@ -42,32 +35,36 @@ bool ParsePort(const std::string& text, std::uint16_t& port)
 
 bool SetTimeouts(int descriptor)
 {
-    const timeval timeout{SOCKET_TIMEOUT_SECONDS, 0};
-    return setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout,
-               sizeof(timeout)) == 0;
+    return q512::net::SetSendTimeout(descriptor, SOCKET_TIMEOUT_SECONDS * 1000);
 }
 
 bool ConnectWithTimeout(
     int descriptor, const sockaddr* address, socklen_t address_size)
 {
-    const int flags = fcntl(descriptor, F_GETFL, 0);
-    if (flags < 0 || fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) < 0)
+    const int flags = q512::net::GetStatusFlags(descriptor);
+    if (flags < 0 || q512::net::SetStatusFlags(descriptor, flags | q512::net::NONBLOCK_FLAG) < 0)
         return false;
-    int result = connect(descriptor, address, address_size);
+    int result = q512::net::Connect(descriptor, address, address_size);
     if (result < 0 && errno == EINPROGRESS) {
-        pollfd pending{descriptor, POLLOUT, 0};
+        q512::net::PollFd pending{};
+#ifdef _WIN32
+        pending.fd = q512::net::ToSocket(descriptor);
+#else
+        pending.fd = descriptor;
+#endif
+        pending.events = POLLOUT;
         do {
-            result = poll(&pending, 1, SOCKET_TIMEOUT_SECONDS * 1000);
+            result = q512::net::Poll(&pending, 1, SOCKET_TIMEOUT_SECONDS * 1000);
         } while (result < 0 && errno == EINTR);
         int error = 0;
         socklen_t error_size = sizeof(error);
         if (result <= 0 ||
-            getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 ||
+            q512::net::GetSockOpt(descriptor, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 ||
             error != 0) return false;
     } else if (result < 0) {
         return false;
     }
-    return fcntl(descriptor, F_SETFL, flags) == 0;
+    return q512::net::SetStatusFlags(descriptor, flags) == 0;
 }
 
 int Connect(const SharePeerEndpoint& endpoint)
@@ -83,7 +80,7 @@ int Connect(const SharePeerEndpoint& endpoint)
         return -1;
     int descriptor = -1;
     for (const addrinfo* address = addresses; address; address = address->ai_next) {
-        const int candidate = socket(address->ai_family, address->ai_socktype,
+        const int candidate = q512::net::Socket(address->ai_family, address->ai_socktype,
                                      address->ai_protocol);
         if (candidate < 0) continue;
         if (ConnectWithTimeout(candidate, address->ai_addr, address->ai_addrlen) &&
@@ -109,13 +106,13 @@ int Listen(const std::string& host, std::uint16_t port)
     if (getaddrinfo(host.c_str(), service.c_str(), &hints, &addresses) != 0) return -1;
     int listener = -1;
     for (const addrinfo* address = addresses; address; address = address->ai_next) {
-        const int candidate = socket(address->ai_family, address->ai_socktype,
+        const int candidate = q512::net::Socket(address->ai_family, address->ai_socktype,
                                      address->ai_protocol);
         if (candidate < 0) continue;
         const int reuse = 1;
-        setsockopt(candidate, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-        if (bind(candidate, address->ai_addr, address->ai_addrlen) == 0 &&
-            listen(candidate, static_cast<int>(peer::MAX_PEERS)) == 0) {
+        q512::net::SetSockOpt(candidate, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        if (q512::net::Bind(candidate, address->ai_addr, address->ai_addrlen) == 0 &&
+            q512::net::Listen(candidate, static_cast<int>(peer::MAX_PEERS)) == 0) {
             listener = candidate;
             break;
         }
@@ -129,7 +126,7 @@ bool SendAll(int descriptor, const Bytes& data)
 {
     std::size_t offset = 0;
     while (offset < data.size()) {
-        const ssize_t sent = send(descriptor, data.data() + offset,
+        const ssize_t sent = q512::net::Send(descriptor, data.data() + offset,
                                   data.size() - offset, MSG_NOSIGNAL);
         if (sent <= 0) return false;
         offset += static_cast<std::size_t>(sent);
@@ -141,7 +138,7 @@ bool ReceiveAll(int descriptor, Byte* output, std::size_t size)
 {
     std::size_t offset = 0;
     while (offset < size) {
-        const ssize_t received = recv(descriptor, output + offset, size - offset, 0);
+        const ssize_t received = q512::net::Recv(descriptor, output + offset, size - offset, 0);
         if (received <= 0) return false;
         offset += static_cast<std::size_t>(received);
     }
@@ -224,7 +221,7 @@ void SharePeerManager::Stop()
     {
         std::lock_guard<std::mutex> lock(connections_mutex_);
         for (const auto& connection : connections_)
-            shutdown(connection->descriptor, SHUT_RDWR);
+            q512::net::Shutdown(connection->descriptor, SHUT_RDWR);
     }
     if (listener_thread_.joinable()) listener_thread_.join();
     for (std::thread& thread : connector_threads_) if (thread.joinable()) thread.join();
@@ -367,13 +364,9 @@ void SharePeerManager::ListenerLoop(std::string host, std::uint16_t port)
                 ++it;
             }
         }
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(listener, &readable);
-        timeval timeout{0, 250000};
-        const int selected = select(listener + 1, &readable, nullptr, nullptr, &timeout);
+        const int selected = q512::net::WaitReadable(listener, 250);
         if (selected <= 0) continue;
-        const int descriptor = accept(listener, nullptr, nullptr);
+        const int descriptor = q512::net::Accept(listener, nullptr, nullptr);
         if (descriptor < 0) continue;
         if (!SetTimeouts(descriptor)) {
             CloseSocket(descriptor);

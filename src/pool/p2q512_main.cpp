@@ -1,3 +1,4 @@
+#include "compat/net.hpp"
 #include "consensus/consensus.hpp"
 #include "consensus/pow.hpp"
 #include "core/serialize.hpp"
@@ -8,7 +9,6 @@
 #include "pool/sharechain.hpp"
 #include "pool/stratum_protocol.hpp"
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -17,15 +17,10 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <netdb.h>
-#include <netinet/in.h>
 #include <openssl/rand.h>
 #include <string>
-#include <sys/select.h>
-#include <sys/socket.h>
 #include <thread>
 #include <unordered_set>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -98,17 +93,17 @@ int CreateListener(const std::string& host, std::uint16_t port)
         return -1;
     int listener = -1;
     for (const addrinfo* current = addresses; current; current = current->ai_next) {
-        const int candidate = socket(
+        const int candidate = q512::net::Socket(
             current->ai_family, current->ai_socktype, current->ai_protocol);
         if (candidate < 0) continue;
         const int reuse = 1;
-        setsockopt(candidate, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
-        if (bind(candidate, current->ai_addr, current->ai_addrlen) == 0 &&
-            listen(candidate, static_cast<int>(MAX_CONNECTIONS)) == 0) {
+        q512::net::SetSockOpt(candidate, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        if (q512::net::Bind(candidate, current->ai_addr, current->ai_addrlen) == 0 &&
+            q512::net::Listen(candidate, static_cast<int>(MAX_CONNECTIONS)) == 0) {
             listener = candidate;
             break;
         }
-        close(candidate);
+        q512::net::Close(candidate);
     }
     freeaddrinfo(addresses);
     return listener;
@@ -120,7 +115,7 @@ bool SendLine(int descriptor, const std::string& line)
     const std::string framed = line + '\n';
     std::size_t sent = 0;
     while (sent < framed.size()) {
-        const ssize_t result = send(descriptor, framed.data() + sent,
+        const ssize_t result = q512::net::Send(descriptor, framed.data() + sent,
                                     framed.size() - sent, MSG_NOSIGNAL);
         if (result <= 0) return false;
         sent += static_cast<std::size_t>(result);
@@ -133,7 +128,7 @@ bool ReceiveLine(int descriptor, std::string& line)
     line.clear();
     char byte = 0;
     while (line.size() < stratum::MAX_MESSAGE_SIZE) {
-        const ssize_t result = recv(descriptor, &byte, 1, 0);
+        const ssize_t result = q512::net::Recv(descriptor, &byte, 1, 0);
         if (result <= 0) return false;
         if (byte == '\n') return true;
         if (byte != '\r') line.push_back(byte);
@@ -257,11 +252,9 @@ void HandleWorker(int descriptor, SharedState& state, miner::RpcClient& rpc,
     struct Cleanup {
         int descriptor;
         std::atomic<std::size_t>& count;
-        ~Cleanup() { close(descriptor); count.fetch_sub(1); }
+        ~Cleanup() { q512::net::Close(descriptor); count.fetch_sub(1); }
     } cleanup{descriptor, connection_count};
-    const timeval timeout{SOCKET_TIMEOUT_SECONDS, 0};
-    setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    q512::net::SetIoTimeouts(descriptor, SOCKET_TIMEOUT_SECONDS * 1000);
 
     std::string line, method, authorized_worker;
     stratum::JsonObject object;
@@ -301,11 +294,7 @@ void HandleWorker(int descriptor, SharedState& state, miner::RpcClient& rpc,
             if (!SendJob(descriptor, replacement)) return;
             sent_generation = replacement->generation;
         }
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(descriptor, &readable);
-        timeval wait{0, 250000};
-        const int selected = select(descriptor + 1, &readable, nullptr, nullptr, &wait);
+        const int selected = q512::net::WaitReadable(descriptor, 250);
         if (selected < 0) return;
         if (selected == 0) continue;
         if (!ReceiveLine(descriptor, line)) return;
@@ -573,7 +562,7 @@ int main(int argc, char** argv)
     const int listener = CreateListener(listen_host, listen_port);
     if (listener < 0) {
         stopping.store(true);
-        if (listener >= 0) close(listener);
+        if (listener >= 0) q512::net::Close(listener);
         template_thread.join();
         return 1;
     }
@@ -589,18 +578,14 @@ int main(int argc, char** argv)
                 it = workers.erase(it);
             } else ++it;
         }
-        fd_set readable;
-        FD_ZERO(&readable);
-        FD_SET(listener, &readable);
-        timeval wait{0, 250000};
-        const int selected = select(listener + 1, &readable, nullptr, nullptr, &wait);
+        const int selected = q512::net::WaitReadable(listener, 250);
         if (selected <= 0) continue;
-        const int descriptor = accept(listener, nullptr, nullptr);
+        const int descriptor = q512::net::Accept(listener, nullptr, nullptr);
         if (descriptor < 0) continue;
         if (connection_count.load() >= MAX_CONNECTIONS) {
             SendLine(descriptor,
                 "{\"method\":\"mining.result\",\"status\":\"busy\"}");
-            close(descriptor);
+            q512::net::Close(descriptor);
             continue;
         }
         connection_count.fetch_add(1);
@@ -610,7 +595,7 @@ int main(int argc, char** argv)
             done->store(true);
         }), done});
     }
-    close(listener);
+    q512::net::Close(listener);
     peer_manager.Stop();
     template_thread.join();
     for (auto& worker : workers) worker.thread.join();

@@ -1,3 +1,4 @@
+#include "compat/net.hpp"
 #include "test_require.hpp"
 
 #include "chain/chain.hpp"
@@ -7,14 +8,10 @@
 #include "node/p2p.hpp"
 #include "node/rpc.hpp"
 
-#include <arpa/inet.h>
 #include <chrono>
 #include <filesystem>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 
 namespace {
 
@@ -25,7 +22,7 @@ class Fixture
 public:
     explicit Fixture(const std::string& suffix)
         : path_("/tmp/q512-rpc-lifecycle-" +
-                std::to_string(static_cast<long long>(getpid())) + "-" + suffix),
+                std::to_string(static_cast<long long>(q512::net::TestProcessId())) + "-" + suffix),
           chain_(RegtestParams()),
           p2p_(db_, chain_, chain_mutex_,
                [](const Block&) { return BlockProcessingResult::Rejected; },
@@ -55,31 +52,31 @@ private:
 std::uint16_t Port(unsigned offset)
 {
     return static_cast<std::uint16_t>(
-        47000 + (static_cast<unsigned>(getpid()) % 1000) * 4 + offset);
+        47000 + (static_cast<unsigned>(q512::net::TestProcessId()) % 1000) * 4 + offset);
 }
 
 int Connect(std::uint16_t port)
 {
-    const int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const int fd = q512::net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Q512_REQUIRE(fd >= 0);
 
     timeval timeout{2, 0};
-    Q512_REQUIRE(setsockopt(
+    Q512_REQUIRE(q512::net::SetSockOpt(
         fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     Q512_REQUIRE(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
-    Q512_REQUIRE(connect(
+    Q512_REQUIRE(q512::net::Connect(
         fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     return fd;
 }
 
 void Close(int fd)
 {
-    shutdown(fd, SHUT_RDWR);
-    close(fd);
+    q512::net::Shutdown(fd, SHUT_RDWR);
+    q512::net::Close(fd);
 }
 
 bool WaitForCount(
@@ -101,15 +98,19 @@ void SendValidRequest(std::uint16_t port)
 {
     const int fd = Connect(port);
     const std::string request = "{\"method\":\"getblockchaininfo\"}";
-    Q512_REQUIRE(send(
+    Q512_REQUIRE(q512::net::Send(
         fd, request.data(), request.size(), MSG_NOSIGNAL) ==
         static_cast<ssize_t>(request.size()));
 
     std::string response;
     char buffer[1024];
     while (true) {
-        const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+        const ssize_t received = q512::net::Recv(fd, buffer, sizeof(buffer), 0);
         if (received == 0) {
+            break;
+        }
+        // Winsock may report a reset instead of FIN after the server closes.
+        if (received < 0 && !response.empty()) {
             break;
         }
         Q512_REQUIRE(received > 0);
@@ -117,7 +118,7 @@ void SendValidRequest(std::uint16_t port)
     }
     Q512_REQUIRE(response.find("HTTP/1.1 200 OK") != std::string::npos);
     Q512_REQUIRE(response.find("\"result\"") != std::string::npos);
-    close(fd);
+    q512::net::Close(fd);
 }
 
 void TestCompletedWorkerReaping()
@@ -163,10 +164,10 @@ void TestActiveClientLimit()
 
     const int excess = Connect(port);
     char byte{};
-    Q512_REQUIRE(recv(excess, &byte, 1, 0) == 0);
+    Q512_REQUIRE(q512::net::Recv(excess, &byte, 1, 0) == 0);
     Q512_REQUIRE(rpc.GetActiveClientCount() == 2);
     Q512_REQUIRE(rpc.GetOwnedWorkerCount() == 2);
-    close(excess);
+    q512::net::Close(excess);
 
     Close(first);
     Q512_REQUIRE(WaitForCount(
@@ -195,7 +196,7 @@ void TestReceiveTimeouts()
     const int silent = Connect(port);
     const int partial = Connect(port);
     const std::string incomplete = "{\"method\":";
-    Q512_REQUIRE(send(
+    Q512_REQUIRE(q512::net::Send(
         partial, incomplete.data(), incomplete.size(), MSG_NOSIGNAL) ==
         static_cast<ssize_t>(incomplete.size()));
     Q512_REQUIRE(WaitForCount(
@@ -204,8 +205,8 @@ void TestReceiveTimeouts()
         [&]() { return rpc.GetActiveClientCount(); }, 0,
         std::chrono::seconds(1)));
 
-    close(silent);
-    close(partial);
+    q512::net::Close(silent);
+    q512::net::Close(partial);
     rpc.Stop();
 }
 
@@ -224,7 +225,7 @@ void TestBoundedShutdown()
     const int silent = Connect(port);
     const int partial = Connect(port);
     const char brace = '{';
-    Q512_REQUIRE(send(partial, &brace, 1, MSG_NOSIGNAL) == 1);
+    Q512_REQUIRE(q512::net::Send(partial, &brace, 1, MSG_NOSIGNAL) == 1);
     Q512_REQUIRE(WaitForCount(
         [&]() { return rpc.GetActiveClientCount(); }, 2));
 
@@ -233,8 +234,8 @@ void TestBoundedShutdown()
     const auto elapsed = std::chrono::steady_clock::now() - begin;
     Q512_REQUIRE(elapsed < std::chrono::seconds(1));
 
-    close(silent);
-    close(partial);
+    q512::net::Close(silent);
+    q512::net::Close(partial);
 }
 
 } // namespace

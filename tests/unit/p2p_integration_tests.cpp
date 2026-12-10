@@ -1,13 +1,10 @@
+#include "compat/net.hpp"
 #include "test_require.hpp"
-#include <arpa/inet.h>
 #include <chrono>
 #include <cerrno>
 #include <filesystem>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "chain/chain.hpp"
@@ -108,7 +105,7 @@ static int HoldIPv6Port(
     std::uint16_t port)
 {
     int fd =
-        socket(
+        q512::net::Socket(
             AF_INET6,
             SOCK_STREAM,
             IPPROTO_TCP);
@@ -119,13 +116,13 @@ static int HoldIPv6Port(
 
     int enabled = 1;
 
-    if (setsockopt(
+    if (q512::net::SetSockOpt(
             fd,
             IPPROTO_IPV6,
             IPV6_V6ONLY,
             &enabled,
             sizeof(enabled)) < 0) {
-        close(fd);
+        q512::net::Close(fd);
         return -1;
     }
 
@@ -134,13 +131,13 @@ static int HoldIPv6Port(
     address.sin6_addr = in6addr_any;
     address.sin6_port = htons(port);
 
-    if (bind(
+    if (q512::net::Bind(
             fd,
             reinterpret_cast<const sockaddr*>(
                 &address),
             sizeof(address)) < 0 ||
-        listen(fd, 1) < 0) {
-        close(fd);
+        q512::net::Listen(fd, 1) < 0) {
+        q512::net::Close(fd);
         return -1;
     }
 
@@ -151,7 +148,7 @@ int main()
 {
     const std::uint16_t port1 =
         static_cast<std::uint16_t>(
-            20000 + (getpid() % 9000) * 2);
+            20000 + (q512::net::TestProcessId() % 9000) * 2);
 
     const std::uint16_t port2 = port1 + 1;
 
@@ -406,7 +403,7 @@ int main()
             !p2p1.GetPeerAddresses().empty());
         p2p1.Stop();
         p2p2.Stop();
-        close(ipv6_blocker);
+        q512::net::Close(ipv6_blocker);
     }
     else if (!initially_has_ipv6) {
         Q512_REQUIRE(p2p1.Start(port1));
