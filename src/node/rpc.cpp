@@ -1443,6 +1443,9 @@ std::string RPCServer::GetPeerInfo()
             ",\"lastrecv\":" + std::to_string(peers[i].last_receive_seconds) +
             ",\"syncstage\":\"" + EscapeJson(peers[i].sync_stage) + "\"" +
             ",\"headersverified\":" + std::to_string(peers[i].headers_verified) +
+            ",\"subver\":\"" +
+            EscapeJson(peers[i].subver.empty() ? std::string("<=1.0.2") : peers[i].subver) +
+            "\"" +
             "}";
     }
 

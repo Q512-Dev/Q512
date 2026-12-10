@@ -5,6 +5,7 @@
 #include "core/transaction_crypto.hpp"
 #include "crypto/hash.hpp"
 #include "node/mempool.hpp"
+#include "compat/build_info.hpp"
 
 #include "compat/net.hpp"
 
@@ -499,6 +500,10 @@ struct P2PServer::Peer
     std::atomic<bool> sync_headers{false};
     std::atomic<bool> sync_blocks{false};
     std::atomic<std::uint64_t> last_header_height_atomic{0};
+    /* v1.0.3 optional "subver": sent once after the handshake, accepted once. */
+    std::atomic<bool> subver_sent{false};
+    std::mutex subver_mutex;
+    std::string subver{};
 };
 
 namespace {
@@ -2057,6 +2062,16 @@ bool P2PServer::HandleMessage(
 
         SendAddresses(peer);
 
+        /* v1.0.3+: announce our software version once, right after the
+           handshake. Older peers ignore the unknown message type. */
+        if (!peer->subver_sent.exchange(true)) {
+            const std::string subver = std::string("Q512:") + kVersion;
+            const Bytes payload(subver.begin(), subver.end());
+            if (!SendMessage(peer, "subver", payload)) {
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -2567,6 +2582,37 @@ bool P2PServer::HandleMessage(
             BlockProcessingResult::AlreadyKnown;
     }
 
+    if (command == "subver") {
+        /* Optional (v1.0.3+). Only after the handshake, only once, and only
+           a well-formed printable string is stored. Anything else is ignored
+           and the peer stays connected. */
+        if (!peer->hello_received) {
+            return true;
+        }
+        const std::string text(payload.begin(), payload.end());
+        if (!IsValidSubver(text)) {
+            return true;
+        }
+        std::lock_guard<std::mutex> lock(peer->subver_mutex);
+        if (peer->subver.empty()) {
+            peer->subver = text;
+        }
+        return true;
+    }
+
+    return true;
+}
+
+bool IsValidSubver(std::string_view text) noexcept
+{
+    if (text.empty() || text.size() > SUBVER_MAX_LENGTH) {
+        return false;
+    }
+    for (const unsigned char c : text) {
+        if (c < 0x20 || c > 0x7e) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -3252,6 +3298,10 @@ std::vector<P2PPeerInfo> P2PServer::GetPeerInfo() const
         info.headers_verified = peer->last_header_height_atomic.load();
         info.sync_stage = peer->sync_blocks.load() ? "blocks"
             : peer->sync_headers.load() ? "headers" : "idle";
+        {
+            std::lock_guard<std::mutex> lock(peer->subver_mutex);
+            info.subver = peer->subver;
+        }
         result.push_back(std::move(info));
     }
     return result;

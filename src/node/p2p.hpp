@@ -8,6 +8,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -150,7 +151,15 @@ struct P2PPeerInfo
     /* v1.0.3 sync progress (additive): "headers", "blocks", "synced", "idle". */
     std::string sync_stage{};
     std::uint64_t headers_verified{0};   /* highest header height this peer verified */
+    /* v1.0.3: software version the peer announced ("Q512:1.0.3"); empty when
+       the peer never sent one (v1.0.0 - v1.0.2 do not). */
+    std::string subver{};
 };
+
+/* Optional "subver" message (v1.0.3+): payload is the version string,
+   1..64 bytes of printable ASCII (0x20..0x7e). */
+inline constexpr std::size_t SUBVER_MAX_LENGTH = 64;
+bool IsValidSubver(std::string_view text) noexcept;
 
 /* v1.0.3 node-wide sync progress (additive RPC fields). */
 struct P2PSyncProgress

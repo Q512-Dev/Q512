@@ -221,6 +221,10 @@ if(Q512_BUILD_TEST_SUITE)
     target_link_libraries(q512_header_cache_sync_tests PRIVATE q512_core)
     add_test(NAME q512_header_cache_sync_tests COMMAND q512_header_cache_sync_tests)
 
+    add_executable(q512_subver_tests tests/unit/subver_tests.cpp)
+    target_link_libraries(q512_subver_tests PRIVATE q512_core)
+    add_test(NAME q512_subver_tests COMMAND q512_subver_tests)
+
     add_executable(q512_subsidy_tests tests/unit/subsidy_tests.cpp)
     target_link_libraries(q512_subsidy_tests PRIVATE q512_core)
     add_test(NAME q512_subsidy_tests COMMAND q512_subsidy_tests)
@@ -612,6 +616,7 @@ if(Q512_BUILD_TEST_SUITE)
         q512_checkpoint_tests
         q512_header_cache_tests
         q512_header_cache_sync_tests
+        q512_subver_tests
         q512_pow_tests
         q512_monetary_safety_tests
         q512_consensus_hardening_tests
