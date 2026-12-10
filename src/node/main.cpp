@@ -46,6 +46,7 @@ struct Config
     bool use_seeds{true};            // --no-seeds / seeds=0 skip the built-in seed list
     bool mine_without_peers{false};  // --mine-without-peers / minewithoutpeers=1
     bool upnp{false};                // --upnp / upnp=1: opt-in router port mapping
+    bool checkpoint_skip_sigs{false}; // --checkpoint-skip-sigs / checkpointskipsigs=1: DEFAULT OFF
     std::size_t max_inbound{q512::P2P_MAX_INBOUND_PEERS};          // --maxinbound / maxinbound=
     std::size_t max_inbound_per_ip{q512::P2P_MAX_INBOUND_PER_SOURCE}; // --maxinboundperip / maxinboundperip=
     bool max_inbound_set{false};
@@ -114,6 +115,9 @@ bool ParseArguments(
                 << "  --no-seeds    do not dial the built-in seed node(s)\n"
                 << "  --mine-without-peers   let getblocktemplate serve work with no peers\n"
                 << "  --upnp        ask the router (UPnP) to forward the P2P port; off by default\n"
+                << "  --checkpoint-skip-sigs  faster first sync: skip ML-DSA signature checks for blocks at or\n"
+                << "                          below the last built-in checkpoint (off by default; PoW and all\n"
+                << "                          other rules still run; see docs/checkpoints.md)\n"
                 << "  --maxinbound=N        inbound peer slots (default "
                 << q512::P2P_MAX_INBOUND_PEERS << "; when full, the least useful peer is evicted)\n"
                 << "  --maxinboundperip=N   inbound connections allowed from one IP (default "
@@ -283,6 +287,11 @@ bool ParseArguments(
             continue;
         }
 
+        if (argument == "--checkpoint-skip-sigs") {
+            config.checkpoint_skip_sigs = true;
+            continue;
+        }
+
         if (argument == "--mine-without-peers") {
             config.mine_without_peers = true;
             continue;
@@ -376,6 +385,10 @@ bool LoadConfFile(Config& config)
         }
         else if (key == "upnp") {
             config.upnp = value == "1" || value == "true" || value == "yes";
+        }
+        else if (key == "checkpointskipsigs") {
+            // Only ever turns the option on; the command line cannot be undone by the file.
+            if (value == "1" || value == "true" || value == "yes") config.checkpoint_skip_sigs = true;
         }
         else if (key == "maxinbound" || key == "maxinboundperip") {
             const bool per_ip = key == "maxinboundperip";
@@ -495,6 +508,17 @@ int main(
     }
 
     q512::ChainState chain(params);
+    chain.SetCheckpointSkipSignatures(config.checkpoint_skip_sigs);
+    if (config.checkpoint_skip_sigs) {
+        const q512::Checkpoint* last = chain.Checkpoints().Last();
+        if (last != nullptr) {
+            std::cout
+                << "checkpoint-skip-sigs ON: signatures are not verified for blocks up to height "
+                << last->height << " (proof of work and all other rules still checked)\n";
+        } else {
+            std::cout << "checkpoint-skip-sigs requested but this chain has no checkpoints; ignored\n";
+        }
+    }
 
     const q512::DatabaseSchema schema = db.GetSchema();
     if (schema == q512::DatabaseSchema::Malformed ||

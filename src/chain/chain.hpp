@@ -9,6 +9,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 
 #include "chain/block.hpp"
+#include "chain/checkpoints.hpp"
 #include "consensus/chain_params.hpp"
 #include "consensus/consensus.hpp"
 #include "consensus/utxo.hpp"
@@ -125,6 +126,38 @@ public:
     ChainWork TipWork() const;
     const ChainParams& Params() const;
 
+    /*
+     * Checkpoints (see chain/checkpoints.hpp). The constructor installs the
+     * built-in table for the chain; tests may replace it. Configure before
+     * the chain is used; these are not synchronised with block processing.
+     */
+    const CheckpointTable& Checkpoints() const noexcept { return checkpoints_; }
+    void SetCheckpoints(CheckpointTable table) { checkpoints_ = std::move(table); }
+
+    /*
+     * Optional fast sync, DEFAULT OFF: skip ML-DSA signature verification
+     * for blocks at or below the last checkpoint. Everything else (RandomX
+     * PoW, merkle root, amounts, UTXO rules, difficulty, time) still runs.
+     */
+    void SetCheckpointSkipSignatures(bool enabled) noexcept { checkpoint_skip_sigs_ = enabled; }
+    bool CheckpointSkipSignatures() const noexcept { return checkpoint_skip_sigs_; }
+    /*
+     * Header-level checkpoint rule for a run of consecutive headers whose
+     * first header sits at base_height + 1 (hashes are the header hashes, in
+     * order). Returns true when they must be refused: one conflicts with a
+     * checkpoint, or one differs from the active chain at or below the last
+     * checkpoint the active chain has reached. The owner must keep external
+     * synchronization held.
+     */
+    bool HeadersViolateCheckpoints(
+        std::uint64_t base_height,
+        const std::vector<BlockHash>& header_hashes) const;
+    /* True when a block at this height would skip signature checks. */
+    bool SkipsSignaturesAt(std::uint64_t height) const noexcept
+    {
+        return checkpoint_skip_sigs_ && checkpoints_.CoversHeight(height);
+    }
+
     /* The owner must keep external ChainState synchronization held. */
     bool GetNextBlockSnapshot(NextBlockSnapshot& snapshot) const;
 
@@ -163,7 +196,8 @@ private:
         const BlockIndex& parent,
         std::optional<std::uint64_t> current_time,
         UtxoSet& view,
-        BlockIndex& index) const;
+        BlockIndex& index,
+        bool enforce_checkpoints = true) const;
 
     bool BuildTransition(
         const BlockHash& from,
@@ -178,6 +212,8 @@ private:
     std::map<BlockHash, BlockIndex> blocks_{};
     std::vector<BlockHash> active_chain_{};
     UtxoSet active_utxos_{};
+    CheckpointTable checkpoints_{};
+    bool checkpoint_skip_sigs_{false};
     BlockHash tip_hash_{};
     bool initialized_{false};
 };

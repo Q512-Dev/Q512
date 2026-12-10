@@ -70,7 +70,8 @@ bool ValidateBlockStructure(
 ValidationResult ValidateBlockStructureDetailed(
     const Block& block,
     std::uint64_t height,
-    const ChainParams& params)
+    const ChainParams& params,
+    bool verify_signatures)
 {
     if (block.header.version != BLOCK_VERSION) {
         return {RejectReason::BadVersion};
@@ -139,7 +140,8 @@ ValidationResult ValidateBlockStructureDetailed(
         const ValidationResult result =
             ValidateTransactionDetailed(
                 block.transactions[i],
-                params);
+                params,
+                verify_signatures);
 
         if (!result) {
             return result;

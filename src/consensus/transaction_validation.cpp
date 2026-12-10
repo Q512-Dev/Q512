@@ -71,7 +71,8 @@ bool ValidateTransaction(
 
 ValidationResult ValidateTransactionDetailed(
     const Transaction& tx,
-    const ChainParams& params)
+    const ChainParams& params,
+    bool verify_signature)
 {
     if (tx.version != TRANSACTION_VERSION) {
         return {RejectReason::BadVersion};
@@ -152,7 +153,7 @@ ValidationResult ValidateTransactionDetailed(
      * UTXO validation separately verifies that the public key
      * owns every input being spent.
      */
-    if (!VerifyTransactionSignature(tx, params)) {
+    if (verify_signature && !VerifyTransactionSignature(tx, params)) {
         return {RejectReason::BadSignature};
     }
 

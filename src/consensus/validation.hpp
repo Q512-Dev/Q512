@@ -25,7 +25,8 @@ enum class RejectReason
     Oversize,
     DuplicateBlock,
     MissingParent,
-    ImmatureCoinbase
+    ImmatureCoinbase,
+    BadCheckpoint
 };
 
 struct ValidationResult
@@ -67,6 +68,7 @@ constexpr std::string_view RejectReasonName(
     case RejectReason::DuplicateBlock: return "duplicate-block";
     case RejectReason::MissingParent: return "missing-parent";
     case RejectReason::ImmatureCoinbase: return "immature-coinbase";
+    case RejectReason::BadCheckpoint: return "bad-checkpoint";
     }
 
     return "unknown";

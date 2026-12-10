@@ -460,7 +460,8 @@ bool DeserializeUtxoDelta(const Bytes& serialized, UtxoDelta& delta)
     return true;
 }
 
-ChainState::ChainState(const ChainParams& params) : params_(params)
+ChainState::ChainState(const ChainParams& params)
+    : params_(params), checkpoints_(BuiltinCheckpoints(params))
 {
     SetActivePowNetwork(params.network);
 }
@@ -536,13 +537,21 @@ ValidationResult ChainState::ValidateBlockAgainstView(
     const BlockIndex& parent,
     std::optional<std::uint64_t> current_time,
     UtxoSet& view,
-    BlockIndex& index) const
+    BlockIndex& index,
+    bool enforce_checkpoints) const
 {
     if (parent.height == std::numeric_limits<std::uint64_t>::max()) {
         return {RejectReason::MissingParent};
     }
     const std::uint64_t height = parent.height + 1;
-    const auto structure = ValidateBlockStructureDetailed(block, height, params_);
+    /* Cheapest check first: a block at a checkpoint height must be the
+     * checkpoint block. (Persisted-chain recovery checks the active path
+     * instead, so a stale side block in the database cannot block startup.) */
+    if (enforce_checkpoints && !checkpoints_.Accepts(height, BlockHashOf(block))) {
+        return {RejectReason::BadCheckpoint};
+    }
+    const auto structure = ValidateBlockStructureDetailed(
+        block, height, params_, !SkipsSignaturesAt(height));
     if (!structure) {
         return structure;
     }
@@ -743,6 +752,15 @@ ValidationResult ChainState::PrepareBlock(
                          candidate.fork_height)) {
         return {RejectReason::MissingParent};
     }
+    /* Reorg protection: never build on, or switch to, a branch that leaves
+     * the active chain below the last checkpoint it has already reached. */
+    if (!checkpoints_.Empty()) {
+        const BlockIndex* active_tip = FindIndex(tip_hash_);
+        if (active_tip != nullptr &&
+            !checkpoints_.AllowsFork(candidate.fork_height, active_tip->height)) {
+            return {RejectReason::BadCheckpoint};
+        }
+    }
 
     std::vector<PreparedUtxoTransition> parent_transitions;
     parent_transitions.reserve(
@@ -922,7 +940,8 @@ bool ChainState::RecoverFromBlocks(
              * difficulty, PoW, transaction, reward, and UTXO checks below are
              * still fully reapplied while rebuilding chain state. */
             const auto result = ValidateBlockAgainstView(
-                *block_it->second, *parent, std::nullopt, active_utxos_, index);
+                *block_it->second, *parent, std::nullopt, active_utxos_, index,
+                false);
             if (!result) return false;
             auto transition = PrepareUtxoTransition(index.undo, true);
             const auto [inserted_it, inserted] =
@@ -970,9 +989,36 @@ bool ChainState::RecoverFromBlocks(
         const BlockIndex* index = FindIndex(path[i]);
         if (index == nullptr || !ConnectDelta(index->undo, active_utxos_)) return false;
     }
+    /* The recovered active chain must pass through every checkpoint it has
+     * reached. */
+    for (const auto& point : checkpoints_.Points()) {
+        if (point.height < path.size() && path[point.height] != point.hash) {
+            return false;
+        }
+    }
     active_chain_ = std::move(path);
     tip_hash_ = stored_tip;
     return true;
+}
+
+bool ChainState::HeadersViolateCheckpoints(
+    std::uint64_t base_height,
+    const std::vector<BlockHash>& header_hashes) const
+{
+    if (checkpoints_.Empty()) return false;
+    const Checkpoint* active_checkpoint = checkpoints_.LastAtOrBelow(Height());
+    for (std::size_t i = 0; i < header_hashes.size(); ++i) {
+        const std::uint64_t height = base_height + i + 1;
+        if (!checkpoints_.Accepts(height, header_hashes[i])) return true;
+        if (active_checkpoint != nullptr && height <= active_checkpoint->height) {
+            BlockHash active_hash{};
+            if (!GetActiveBlockHash(height, active_hash) ||
+                active_hash != header_hashes[i]) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool ChainState::HasTip() const { return initialized_; }

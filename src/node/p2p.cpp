@@ -2096,6 +2096,21 @@ bool P2PServer::HandleMessage(
                 }
             }
         }
+        if (base_known) {
+            /* Checkpoints: headers must match any checkpoint they cover, and
+               may not rewrite the active chain at or below the last
+               checkpoint it has reached. Same penalty as other invalid
+               headers: drop the peer. Cheap hashes only, before any PoW. */
+            std::vector<BlockHash> header_hashes;
+            header_hashes.reserve(headers.size());
+            for (const auto& header : headers) {
+                header_hashes.push_back(HashOfHeader(header));
+            }
+            std::lock_guard<std::mutex> lock(chain_mutex_);
+            if (chain_.HeadersViolateCheckpoints(base_height, header_hashes)) {
+                return false;
+            }
+        }
         std::vector<BlockHash> new_hashes;
         new_hashes.reserve(headers.size());
         for (std::size_t i = 0; i < headers.size(); ++i) {

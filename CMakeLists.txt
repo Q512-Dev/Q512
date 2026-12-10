@@ -77,6 +77,7 @@ add_library(q512_core STATIC
     src/consensus/merge_mining.cpp
     src/chain/block.cpp
     src/chain/chain.cpp
+    src/chain/checkpoints.cpp
     src/node/db.cpp
     src/node/block_processor.cpp
     src/node/block_template.cpp
@@ -206,6 +207,10 @@ if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_chain_tests tests/unit/chain_tests.cpp)
     target_link_libraries(q512_chain_tests PRIVATE q512_core)
     add_test(NAME q512_chain_tests COMMAND q512_chain_tests)
+
+    add_executable(q512_checkpoint_tests tests/unit/checkpoint_tests.cpp)
+    target_link_libraries(q512_checkpoint_tests PRIVATE q512_core)
+    add_test(NAME q512_checkpoint_tests COMMAND q512_checkpoint_tests)
 
     add_executable(q512_subsidy_tests tests/unit/subsidy_tests.cpp)
     target_link_libraries(q512_subsidy_tests PRIVATE q512_core)
@@ -595,6 +600,7 @@ if(Q512_BUILD_TEST_SUITE)
     q512_label_tests("normal;crypto;checkpoint"
         q512_block_tests
         q512_chain_tests
+        q512_checkpoint_tests
         q512_pow_tests
         q512_monetary_safety_tests
         q512_consensus_hardening_tests
