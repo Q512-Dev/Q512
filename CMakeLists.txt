@@ -85,6 +85,7 @@ add_library(q512_core STATIC
     src/node/endpoint.cpp
     src/node/sync.cpp
     src/node/header_cache.cpp
+    src/node/address_policy.cpp
     src/node/p2p.cpp
     src/node/upnp.cpp
     src/node/rpc.cpp
@@ -228,6 +229,14 @@ if(Q512_BUILD_TEST_SUITE)
     add_executable(q512_p2p_patience_tests tests/unit/p2p_patience_tests.cpp)
     target_link_libraries(q512_p2p_patience_tests PRIVATE q512_core)
     add_test(NAME q512_p2p_patience_tests COMMAND q512_p2p_patience_tests)
+
+    add_executable(q512_address_policy_tests tests/unit/address_policy_tests.cpp)
+    target_link_libraries(q512_address_policy_tests PRIVATE q512_core)
+    add_test(NAME q512_address_policy_tests COMMAND q512_address_policy_tests)
+
+    add_executable(q512_address_book_tests tests/unit/address_book_tests.cpp)
+    target_link_libraries(q512_address_book_tests PRIVATE q512_core)
+    add_test(NAME q512_address_book_tests COMMAND q512_address_book_tests)
 
     add_executable(q512_subsidy_tests tests/unit/subsidy_tests.cpp)
     target_link_libraries(q512_subsidy_tests PRIVATE q512_core)

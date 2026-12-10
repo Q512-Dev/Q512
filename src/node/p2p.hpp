@@ -18,6 +18,7 @@
 #include "node/endpoint.hpp"
 #include "node/sync.hpp"
 #include "node/header_cache.hpp"
+#include "node/address_policy.hpp"
 
 namespace q512 {
 
@@ -51,6 +52,8 @@ inline constexpr int P2P_RECONNECT_BACKOFF_MAX_MILLISECONDS = 60'000;
 inline constexpr std::size_t P2P_MAX_ORPHAN_BLOCKS = 128;
 inline constexpr std::size_t P2P_MAX_ADDR_PER_MESSAGE = 32;
 inline constexpr std::size_t P2P_MAX_KNOWN_ADDRESSES = 1024;
+inline constexpr std::int64_t P2P_ADDR_MESSAGE_MIN_INTERVAL_MILLISECONDS = 10'000;
+inline constexpr std::size_t P2P_MAX_ADVERTISED_ADDRESSES = 4;
 inline constexpr int P2P_HANDSHAKE_TIMEOUT_MILLISECONDS = 15'000;
 inline constexpr int P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS = 30'000;
 /* Tip following / liveness. Every handshaken peer is asked for headers past
@@ -96,6 +99,9 @@ struct P2PTransportLimits
     int log_rate_limit_milliseconds{P2P_LOG_RATE_LIMIT_MILLISECONDS};
     int reconnect_backoff_initial_milliseconds{P2P_RECONNECT_BACKOFF_INITIAL_MILLISECONDS};
     int reconnect_backoff_max_milliseconds{P2P_RECONNECT_BACKOFF_MAX_MILLISECONDS};
+    /* Test hook: accept loopback/private addresses from gossip and advertise
+       them, so loopback integration tests can exercise peer discovery. */
+    bool allow_private_peer_addresses{false};
 };
 
 /* Limits for a node accepting max_inbound inbound peers, at most
@@ -244,6 +250,9 @@ public:
     /* Addr-gossip book: remember a peer so outbound slots can be filled. */
     void RememberAddress(const NetworkEndpoint& endpoint);
     std::vector<NetworkEndpoint> GetKnownAddresses() const;
+    /* Address book halves (v1.0.3), for tests and diagnostics. */
+    std::vector<NetworkEndpoint> GetTriedAddresses() const;
+    std::vector<NetworkEndpoint> GetNewAddresses() const;
     std::size_t GetOutboundPeerCount() const;
 
 
@@ -352,6 +361,9 @@ private:
     void StoreOrphan(const Block& block);
     void ProcessOrphans(const BlockHash& parent);
     void RememberAddressLocked(const NetworkEndpoint& endpoint);
+    void RememberGossipAddress(const NetworkEndpoint& endpoint);
+    bool AddressAllowedForGossip(const NetworkEndpoint& endpoint) const;
+    bool AcceptAddrMessage(const std::shared_ptr<Peer>& peer);
 
     void BroadcastTransactionExcept(
         const Transaction& transaction,
@@ -441,7 +453,11 @@ private:
     bool running_{false};
 
     mutable std::mutex address_mutex_;
-    std::vector<NetworkEndpoint> known_addresses_{};
+    /* Split address book (v1.0.3): "tried" holds addresses we reached with a
+       completed handshake (the only ones advertised); "new" holds dial
+       candidates learned from `addr` messages (never re-advertised). */
+    std::vector<NetworkEndpoint> known_addresses_{};   /* tried */
+    std::vector<NetworkEndpoint> new_addresses_{};     /* new */
 
     mutable std::mutex persistent_mutex_;
     std::vector<NetworkEndpoint> persistent_peers_{};

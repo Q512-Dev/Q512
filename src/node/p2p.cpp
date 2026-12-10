@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstring>
 #include <limits>
+#include <random>
 #include <iostream>
 #include <utility>
 
@@ -504,6 +505,7 @@ struct P2PServer::Peer
     std::atomic<bool> subver_sent{false};
     std::mutex subver_mutex;
     std::string subver{};
+    std::int64_t last_addr_message_ms{0};   /* peer-thread owned; 0 = none yet */
 };
 
 namespace {
@@ -1165,13 +1167,9 @@ bool P2PServer::AddPeer(
     }
 
     peers_.push_back(peer);
-    if (!inbound) {
-        /* Only addresses we dialled are known to be listening. An inbound
-           peer's source port is ephemeral (often NAT-mapped); gossiping it
-           made every node waste 3 s dials on unreachable addresses. */
-        std::lock_guard<std::mutex> lock(address_mutex_);
-        RememberAddressLocked(endpoint);
-    }
+    /* Addresses we dialled become "tried" only once the handshake completes
+       (NoteOutboundHandshake). An inbound peer's source port is ephemeral
+       (often NAT-mapped), so it is never recorded here. */
 
     bool worker_added = false;
 
@@ -2214,8 +2212,11 @@ bool P2PServer::HandleMessage(
         if (!DeserializeAddressList(payload, advertised)) {
             return false;
         }
+        if (!AcceptAddrMessage(peer)) {
+            return true;   /* rate limited: ignore this message, keep the peer */
+        }
         for (const auto& endpoint : advertised) {
-            RememberAddress(endpoint);
+            RememberGossipAddress(endpoint);
         }
         return true;
     }
@@ -2725,6 +2726,11 @@ void P2PServer::NoteOutboundHandshake(
     }
     std::cout << "connected to " << peer->address
               << " (handshake done, peer height " << peer->claimed_height.load() << ")\n";
+    /* Outbound link that completed the handshake: a "tried" address. */
+    NetworkEndpoint dialled{};
+    if (ParseEndpoint(peer->address, dialled) && AddressAllowedForGossip(dialled)) {
+        RememberAddress(dialled);
+    }
 }
 
 bool P2PServer::ReconnectAllowed(
@@ -2951,20 +2957,45 @@ std::size_t P2PServer::GetTransactionAdmissionAttemptCount() const noexcept
     return transaction_admission_attempts_.load(std::memory_order_relaxed);
 }
 
+namespace {
+
+bool ContainsEndpoint(const std::vector<NetworkEndpoint>& list, const NetworkEndpoint& e)
+{
+    return std::find(list.begin(), list.end(), e) != list.end();
+}
+
+void PushBounded(std::vector<NetworkEndpoint>& list, const NetworkEndpoint& e)
+{
+    if (ContainsEndpoint(list, e)) return;
+    if (list.size() >= P2P_MAX_KNOWN_ADDRESSES) {
+        list.erase(list.begin());
+    }
+    list.push_back(e);
+}
+
+} // namespace
+
+bool P2PServer::AddressAllowedForGossip(const NetworkEndpoint& endpoint) const
+{
+    if (endpoint.port == 0) return false;
+    if (transport_limits_.allow_private_peer_addresses) {
+        /* Test hook: any IP literal (loopback included), never a hostname. */
+        const AddressClass c = ClassifyAddress(endpoint);
+        return c != AddressClass::Hostname && c != AddressClass::BadPort;
+    }
+    return IsPublicPeerAddress(endpoint);
+}
+
+/* "tried": addresses we reached with a completed handshake, or that the
+   operator configured (persistent peers / seeds). Caller holds address_mutex_. */
 void P2PServer::RememberAddressLocked(const NetworkEndpoint& endpoint)
 {
     if (endpoint.host.empty() || endpoint.port == 0) {
         return;
     }
-    for (const auto& known : known_addresses_) {
-        if (known == endpoint) {
-            return;
-        }
-    }
-    if (known_addresses_.size() >= P2P_MAX_KNOWN_ADDRESSES) {
-        known_addresses_.erase(known_addresses_.begin());
-    }
-    known_addresses_.push_back(endpoint);
+    PushBounded(known_addresses_, endpoint);
+    const auto it = std::find(new_addresses_.begin(), new_addresses_.end(), endpoint);
+    if (it != new_addresses_.end()) new_addresses_.erase(it);
 }
 
 void P2PServer::RememberAddress(const NetworkEndpoint& endpoint)
@@ -2973,10 +3004,47 @@ void P2PServer::RememberAddress(const NetworkEndpoint& endpoint)
     RememberAddressLocked(endpoint);
 }
 
+bool P2PServer::AcceptAddrMessage(const std::shared_ptr<Peer>& peer)
+{
+    /* At most one `addr` message per peer per 10 s. Extra ones are ignored
+       (the peer is kept: a burst can be a harmless duplicate). */
+    const std::int64_t now = SteadyMilliseconds();
+    if (peer->last_addr_message_ms != 0 &&
+        now - peer->last_addr_message_ms < P2P_ADDR_MESSAGE_MIN_INTERVAL_MILLISECONDS) {
+        return false;
+    }
+    peer->last_addr_message_ms = now;
+    return true;
+}
+
+/* "new": gossip candidates from `addr`. Never re-advertised. */
+void P2PServer::RememberGossipAddress(const NetworkEndpoint& endpoint)
+{
+    if (!AddressAllowedForGossip(endpoint)) return;
+    std::lock_guard<std::mutex> lock(address_mutex_);
+    if (ContainsEndpoint(known_addresses_, endpoint)) return;
+    PushBounded(new_addresses_, endpoint);
+}
+
 std::vector<NetworkEndpoint> P2PServer::GetKnownAddresses() const
 {
     std::lock_guard<std::mutex> lock(address_mutex_);
+    /* Dial candidates: tried first, then gossip "new". */
+    std::vector<NetworkEndpoint> all = known_addresses_;
+    all.insert(all.end(), new_addresses_.begin(), new_addresses_.end());
+    return all;
+}
+
+std::vector<NetworkEndpoint> P2PServer::GetTriedAddresses() const
+{
+    std::lock_guard<std::mutex> lock(address_mutex_);
     return known_addresses_;
+}
+
+std::vector<NetworkEndpoint> P2PServer::GetNewAddresses() const
+{
+    std::lock_guard<std::mutex> lock(address_mutex_);
+    return new_addresses_;
 }
 
 std::size_t P2PServer::GetOutboundPeerCount() const
@@ -3071,20 +3139,24 @@ bool P2PServer::SendAddresses(const std::shared_ptr<Peer>& peer)
     if (!peer) {
         return false;
     }
-    std::vector<NetworkEndpoint> advertised;
+    /* Only "tried" addresses (handshake completed with them, or configured),
+       only public IP literals, at most 4 chosen at random. "new" gossip
+       candidates are never re-advertised. */
+    std::vector<NetworkEndpoint> pool;
     {
         std::lock_guard<std::mutex> lock(address_mutex_);
-        advertised = known_addresses_;
+        for (const auto& endpoint : known_addresses_) {
+            if (AddressAllowedForGossip(endpoint)) pool.push_back(endpoint);
+        }
     }
-    if (advertised.size() > P2P_MAX_ADDR_PER_MESSAGE) {
-        advertised.erase(
-            advertised.begin(),
-            advertised.begin() + static_cast<std::ptrdiff_t>(
-                advertised.size() - P2P_MAX_ADDR_PER_MESSAGE));
+    static thread_local std::mt19937 rng{std::random_device{}()};
+    std::shuffle(pool.begin(), pool.end(), rng);
+    if (pool.size() > P2P_MAX_ADVERTISED_ADDRESSES) {
+        pool.resize(P2P_MAX_ADVERTISED_ADDRESSES);
     }
     Bytes payload;
-    if (!SerializeAddressList(advertised, payload)) {
-        return advertised.empty();
+    if (!SerializeAddressList(pool, payload)) {
+        return pool.empty();
     }
     return SendMessage(peer, "addr", payload);
 }
