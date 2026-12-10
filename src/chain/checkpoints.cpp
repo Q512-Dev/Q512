@@ -33,8 +33,8 @@ constexpr std::array<RawCheckpoint, 9> LAUNCH_CHECKPOINTS{{
     {2500, "d006a243796ff25b0106ce6e3013ba6b49c7d5a0a33d1e52f00ce7a38aecfd4a", 1796723842}, /* every 500 */
     {3000, "19f91ed95dc5396a640ec1bd30ca50d420d44b3c3a2216e46f312d455776e1be", 1796783844}, /* every 500 */
     {3500, "e2a8857b373e1c6736e84fc69a617ee643e52f8b6a27ecba444282e8ab0e4a26", 1796842993}, /* every 500 */
-    {3890, "28558f232a64a900cffcc9ec2df719fc9854ab96785af709fbb5b17839c61e8f", 1796890944}, /* tip-200 (tip was 4,090) */
     {4000, "59bfd9dfb56392ffb45963a18ed0ba4fe425e30d521905b0a4a51372f50cef0d", 1796903064}, /* every 500 */
+    {4107, "320ba0b56bb945579ca189b919112884bc292b7e5b4a50e05eadd34936edb36f", 1796918346}, /* tip-200 (tip was 4,307) */
 }};
 
 CheckpointTable BuildLaunchTable()

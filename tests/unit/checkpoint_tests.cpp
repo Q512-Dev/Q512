@@ -387,6 +387,7 @@ static void TestTableLogic()
     const auto& launch = q512::BuiltinCheckpoints(q512::LaunchMainnetParams());
     Q512_REQUIRE(launch.Size() >= 8);
     Q512_REQUIRE(launch.At(500) != nullptr && launch.At(4000) != nullptr);
+    Q512_REQUIRE(launch.At(4107) != nullptr);
     for (const auto& point : launch.Points()) {
         Q512_REQUIRE(point.height > 0 && point.timestamp > 1796400133);
     }
