@@ -320,12 +320,16 @@ int main()
 
     const auto preserved_key = wallet.PublicKey();
     const auto preserved_history = wallet.History();
+#ifndef _WIN32
+    /* Windows (and wine) do not stop writes into a read-only directory, so
+       this assertion only holds on Unix. */
     std::filesystem::permissions(root, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec, std::filesystem::perm_options::replace, ec);
     Q512_REQUIRE(!ec);
     auto unwritable_update = preserved_history; unwritable_update[0].block_height = 99;
     Q512_REQUIRE(!wallet.ReplaceHistory(unwritable_update, new_password));
     std::filesystem::permissions(root, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
     Q512_REQUIRE(!ec);
+#endif
     Q512_REQUIRE(wallet.History()[0].block_height == 44);
     q512::Wallet after_failed_write;
     Q512_REQUIRE(after_failed_write.Open(wallet_path.string()));
