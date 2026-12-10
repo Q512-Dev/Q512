@@ -47,6 +47,7 @@ struct Config
     bool mine_without_peers{false};  // --mine-without-peers / minewithoutpeers=1
     bool upnp{false};                // --upnp / upnp=1: opt-in router port mapping
     bool checkpoint_skip_sigs{false}; // --checkpoint-skip-sigs / checkpointskipsigs=1: DEFAULT OFF
+    bool probe_back{true};           // --no-probeback / probeback=0: DEFAULT ON (v1.0.3)
     std::size_t max_inbound{q512::P2P_MAX_INBOUND_PEERS};          // --maxinbound / maxinbound=
     std::size_t max_inbound_per_ip{q512::P2P_MAX_INBOUND_PER_SOURCE}; // --maxinboundperip / maxinboundperip=
     bool max_inbound_set{false};
@@ -115,6 +116,8 @@ bool ParseArguments(
                 << "  --no-seeds    do not dial the built-in seed node(s)\n"
                 << "  --mine-without-peers   let getblocktemplate serve work with no peers\n"
                 << "  --upnp        ask the router (UPnP) to forward the P2P port; off by default\n"
+                << "  --no-probeback  do not probe inbound peers back on our P2P port to see if they\n"
+                << "                  accept connections (probe-back is on by default; see docs/seed-node.md)\n"
                 << "  --checkpoint-skip-sigs  faster first sync: skip ML-DSA signature checks for blocks at or\n"
                 << "                          below the last built-in checkpoint (off by default; PoW and all\n"
                 << "                          other rules still run; see docs/checkpoints.md)\n"
@@ -292,6 +295,11 @@ bool ParseArguments(
             continue;
         }
 
+        if (argument == "--no-probeback") {
+            config.probe_back = false;
+            continue;
+        }
+
         if (argument == "--mine-without-peers") {
             config.mine_without_peers = true;
             continue;
@@ -385,6 +393,9 @@ bool LoadConfFile(Config& config)
         }
         else if (key == "upnp") {
             config.upnp = value == "1" || value == "true" || value == "yes";
+        }
+        else if (key == "probeback") {
+            config.probe_back = !(value == "0" || value == "false" || value == "no");
         }
         else if (key == "checkpointskipsigs") {
             // Only ever turns the option on; the command line cannot be undone by the file.
@@ -730,7 +741,11 @@ int main(
             return result;
         },
         &mempool,
-        q512::MakeTransportLimits(config.max_inbound, config.max_inbound_per_ip));
+        [&] {
+            auto limits = q512::MakeTransportLimits(config.max_inbound, config.max_inbound_per_ip);
+            limits.probe_back_enabled = config.probe_back;
+            return limits;
+        }());
 
     if (!p2p.Start(
             config.p2p_port)) {

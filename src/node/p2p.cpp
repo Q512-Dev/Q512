@@ -503,10 +503,10 @@ struct P2PServer::Peer
     std::atomic<std::uint64_t> last_header_height_atomic{0};
     /* v1.0.3 optional "subver": sent once after the handshake, accepted once. */
     std::atomic<bool> subver_sent{false};
-    std::atomic<bool> getaddr_sent{false};
     std::mutex subver_mutex;
     std::string subver{};
     std::int64_t last_addr_message_ms{0};   /* peer-thread owned; 0 = none yet */
+    std::atomic<bool> getaddr_sent{false};
 };
 
 namespace {
@@ -589,8 +589,13 @@ bool P2PServer::Start(
         CreateListener(AF_INET6, port);
 
     running_ = true;
+    listen_port_ = port;
 
     try {
+        if (transport_limits_.probe_back_enabled) {
+            probe_thread_ = std::thread(&P2PServer::ProbeLoop, this);
+        }
+
         ipv4_accept_thread_ =
             std::thread(
                 &P2PServer::AcceptLoop,
@@ -615,6 +620,10 @@ bool P2PServer::Start(
         }
 
         lock.unlock();
+        probe_cv_.notify_all();
+        if (probe_thread_.joinable()) {
+            probe_thread_.join();
+        }
 
         if (ipv4_accept_thread_.joinable()) {
             ipv4_accept_thread_.join();
@@ -731,6 +740,11 @@ void P2PServer::Stop()
             CloseSocket(ipv4_listen_fd_);
             CloseSocket(ipv6_listen_fd_);
         }
+    }
+
+    probe_cv_.notify_all();
+    if (probe_thread_.joinable()) {
+        probe_thread_.join();
     }
 
     if (ipv4_accept_thread_.joinable()) {
@@ -2035,6 +2049,9 @@ bool P2PServer::HandleMessage(
         peer->claimed_height = height;
         if (first_hello && !peer->inbound) {
             NoteOutboundHandshake(peer);
+        }
+        if (first_hello && peer->inbound) {
+            QueueProbeBack(peer);
         }
         if (tip == local_tip) {
             peer->verified_height = height;
@@ -3787,6 +3804,193 @@ P2PSyncProgress P2PServer::GetSyncProgress()
         progress.stage = "idle";
     }
     return progress;
+}
+
+
+/* ---- v1.0.3 (2b) probe-back ------------------------------------------
+   When an inbound peer completes the handshake we do not know its listen
+   port (the source port is ephemeral), so we dial source-IP on OUR listen
+   port (51212 on mainnet) and exchange hello. If the chain id and genesis
+   match, the address is "tried" and may be advertised. One worker thread,
+   at most one probe per 5 s globally and one per IP per 6 h, public IPs
+   only (loopback allowed with the test hook). */
+
+void P2PServer::QueueProbeBack(const std::shared_ptr<Peer>& peer)
+{
+    if (!transport_limits_.probe_back_enabled || !peer) {
+        return;
+    }
+    const std::string host = peer->source_address;
+    const std::uint16_t probe_port = transport_limits_.probe_port_override != 0
+        ? transport_limits_.probe_port_override : listen_port_;
+    NetworkEndpoint endpoint{host, probe_port};
+    if (endpoint.port == 0 || !AddressAllowedForGossip(endpoint)) {
+        return;
+    }
+    /* The probe dials source-IP on our own listen port. If the source is a
+       loopback address and the port is ours, that is this node itself. */
+    if (endpoint.port == listen_port_ &&
+        ClassifyAddress(endpoint) == AddressClass::Loopback) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(persistent_mutex_);
+        if (std::find(self_addresses_.begin(), self_addresses_.end(),
+                      RenderEndpoint(endpoint)) != self_addresses_.end()) {
+            return;
+        }
+    }
+    const std::int64_t now = SteadyMilliseconds();
+    std::lock_guard<std::mutex> lock(probe_mutex_);
+    const auto seen = probe_history_.find(host);
+    if (seen != probe_history_.end() &&
+        now - seen->second < transport_limits_.probe_per_ip_interval_milliseconds) {
+        return;
+    }
+    if (std::find(probe_queue_.begin(), probe_queue_.end(), host) != probe_queue_.end()) {
+        return;
+    }
+    if (probe_queue_.size() >= P2P_PROBE_QUEUE_MAX) {
+        return;
+    }
+    probe_queue_.push_back(host);
+    probe_cv_.notify_one();
+}
+
+void P2PServer::ProbeLoop()
+{
+    std::unique_lock<std::mutex> lock(probe_mutex_);
+    const auto still_running = [this] {
+        std::lock_guard<std::mutex> lifecycle(lifecycle_mutex_);
+        return running_;
+    };
+    while (still_running()) {
+        if (probe_queue_.empty()) {
+            probe_cv_.wait_for(lock, std::chrono::milliseconds(1000));
+            continue;
+        }
+        const std::int64_t now = SteadyMilliseconds();
+        const std::int64_t wait = last_probe_ms_ == 0
+            ? 0
+            : transport_limits_.probe_global_interval_milliseconds - (now - last_probe_ms_);
+        if (wait > 0) {
+            probe_cv_.wait_for(lock, std::chrono::milliseconds(std::min<std::int64_t>(wait, 1000)));
+            continue;
+        }
+        const std::string host = probe_queue_.front();
+        probe_queue_.pop_front();
+        last_probe_ms_ = now;
+        probe_history_[host] = now;
+        if (probe_history_.size() > 4096) {
+            for (auto it = probe_history_.begin(); it != probe_history_.end();) {
+                if (now - it->second >= transport_limits_.probe_per_ip_interval_milliseconds) {
+                    it = probe_history_.erase(it);
+                }
+                else {
+                    ++it;
+                }
+            }
+        }
+        const std::uint16_t port = transport_limits_.probe_port_override != 0
+            ? transport_limits_.probe_port_override : listen_port_;
+        lock.unlock();
+
+        probe_attempts_.fetch_add(1);
+        const bool ok = ProbeEndpoint(host, port);
+        if (ok) {
+            probe_successes_.fetch_add(1);
+            RememberAddress(NetworkEndpoint{host, port});
+            std::cout << "probe-back: " << host << ":" << port
+                      << " answers on our chain; added to tried addresses\n";
+        }
+
+        lock.lock();
+    }
+}
+
+bool P2PServer::ProbeEndpoint(const std::string& host, std::uint16_t port)
+{
+    std::vector<ResolvedEndpoint> candidates;
+    if (!ResolveEndpoint(NetworkEndpoint{host, port}, candidates) || candidates.empty()) {
+        return false;
+    }
+    int fd = -1;
+    for (const auto& candidate : candidates) {
+        fd = CreateStreamSocket(candidate.family);
+        if (fd < 0) {
+            continue;
+        }
+        if (ConnectSocket(fd, reinterpret_cast<const sockaddr*>(&candidate.address),
+                          candidate.length)) {
+            break;
+        }
+        CloseSocket(fd);
+        fd = -1;
+    }
+    if (fd < 0) {
+        return false;
+    }
+
+    bool ok = false;
+    std::uint32_t magic = 0;
+    Bytes our_hello;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        magic = chain_.Params().network_magic;
+        our_hello = SerializeHello(chain_);
+    }
+
+    /* Send hello (same header layout as SendMessage). */
+    std::array<std::uint8_t, P2P_MESSAGE_HEADER_SIZE> header{};
+    WriteU32BE(header.data(), magic);
+    std::memcpy(header.data() + 4, "hello", 5);
+    WriteU32BE(header.data() + 16, static_cast<std::uint32_t>(our_hello.size()));
+    const int timeout = transport_limits_.probe_handshake_timeout_milliseconds;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+
+    if (SendAll(fd, header.data(), header.size()) &&
+        SendAll(fd, our_hello.data(), our_hello.size())) {
+        /* Read messages until hello (or deadline). */
+        for (int i = 0; i < 8 && std::chrono::steady_clock::now() < deadline; ++i) {
+            std::array<std::uint8_t, P2P_MESSAGE_HEADER_SIZE> in{};
+            if (!ReceiveAll(fd, in.data(), in.size(), timeout, timeout, &deadline)) {
+                break;
+            }
+            if (ReadU32BE(in.data()) != magic) {
+                break;
+            }
+            const std::string command(
+                reinterpret_cast<const char*>(in.data() + 4),
+                strnlen(reinterpret_cast<const char*>(in.data() + 4), COMMAND_SIZE));
+            const std::uint32_t size = ReadU32BE(in.data() + 16);
+            if (size > P2P_MAX_MESSAGE_PAYLOAD_SIZE || !IsP2PPayloadSizeAllowed(command, size)) {
+                break;
+            }
+            Bytes payload(size);
+            if (size != 0 && !ReceiveAll(fd, payload.data(), size, timeout, timeout, &deadline)) {
+                break;
+            }
+            if (command != "hello") {
+                continue;   /* e.g. a subver from a v1.0.3 node */
+            }
+            std::uint32_t version = 0;
+            std::uint32_t chain_id = 0;
+            BlockHash genesis{};
+            BlockHash tip{};
+            std::uint64_t height = 0;
+            if (DeserializeHello(payload, version, chain_id, genesis, tip, height) &&
+                version == PROTOCOL_VERSION) {
+                std::lock_guard<std::mutex> lock(chain_mutex_);
+                ok = chain_id == chain_.Params().chain_id &&
+                     genesis == chain_.Params().genesis_hash;
+            }
+            break;
+        }
+    }
+
+    net::Shutdown(fd, SHUT_RDWR);
+    CloseSocket(fd);
+    return ok;
 }
 
 } // namespace q512

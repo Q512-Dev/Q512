@@ -1,11 +1,14 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <map>
+#include <deque>
+#include <unordered_map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -57,6 +60,10 @@ inline constexpr std::size_t P2P_MAX_ADDR_PER_MESSAGE = 32;
 inline constexpr std::size_t P2P_MAX_KNOWN_ADDRESSES = 1024;
 inline constexpr std::int64_t P2P_ADDR_MESSAGE_MIN_INTERVAL_MILLISECONDS = 10'000;
 inline constexpr std::size_t P2P_MAX_ADVERTISED_ADDRESSES = 4;
+inline constexpr std::int64_t P2P_PROBE_GLOBAL_INTERVAL_MILLISECONDS = 5'000;
+inline constexpr std::int64_t P2P_PROBE_PER_IP_INTERVAL_MILLISECONDS = 6LL * 60 * 60 * 1000;
+inline constexpr int P2P_PROBE_HANDSHAKE_TIMEOUT_MILLISECONDS = 5'000;
+inline constexpr std::size_t P2P_PROBE_QUEUE_MAX = 64;
 inline constexpr int P2P_HANDSHAKE_TIMEOUT_MILLISECONDS = 15'000;
 inline constexpr int P2P_RECEIVE_PROGRESS_TIMEOUT_MILLISECONDS = 30'000;
 /* Tip following / liveness. Every handshaken peer is asked for headers past
@@ -105,6 +112,15 @@ struct P2PTransportLimits
     /* Test hook: accept loopback/private addresses from gossip and advertise
        them, so loopback integration tests can exercise peer discovery. */
     bool allow_private_peer_addresses{false};
+    /* v1.0.3 (2b) probe-back: after an inbound peer completes the handshake,
+       dial source-IP:<our listen port>, exchange hello, and record the address
+       as "tried" if chain id and genesis match. Default ON. */
+    bool probe_back_enabled{true};
+    std::int64_t probe_global_interval_milliseconds{P2P_PROBE_GLOBAL_INTERVAL_MILLISECONDS};
+    std::int64_t probe_per_ip_interval_milliseconds{P2P_PROBE_PER_IP_INTERVAL_MILLISECONDS};
+    int probe_handshake_timeout_milliseconds{P2P_PROBE_HANDSHAKE_TIMEOUT_MILLISECONDS};
+    /* Test hook: port to probe instead of our listen port (0 = listen port). */
+    std::uint16_t probe_port_override{0};
 };
 
 /* Limits for a node accepting max_inbound inbound peers, at most
@@ -253,6 +269,10 @@ public:
     /* Addr-gossip book: remember a peer so outbound slots can be filled. */
     void RememberAddress(const NetworkEndpoint& endpoint);
     std::vector<NetworkEndpoint> GetKnownAddresses() const;
+    /* Probe-back statistics (v1.0.3, 2b), for tests and diagnostics. */
+    std::uint64_t GetProbeAttemptCount() const noexcept { return probe_attempts_.load(); }
+    std::uint64_t GetProbeSuccessCount() const noexcept { return probe_successes_.load(); }
+
     /* Address book halves (v1.0.3), for tests and diagnostics. */
     std::vector<NetworkEndpoint> GetTriedAddresses() const;
     std::vector<NetworkEndpoint> GetNewAddresses() const;
@@ -368,6 +388,9 @@ private:
     bool AddressAllowedForGossip(const NetworkEndpoint& endpoint) const;
     bool AcceptAddrMessage(const std::shared_ptr<Peer>& peer);
     bool HasInboundPeerFromHost(const std::string& host) const;
+    void QueueProbeBack(const std::shared_ptr<Peer>& peer);
+    void ProbeLoop();
+    bool ProbeEndpoint(const std::string& host, std::uint16_t port);
 
     void BroadcastTransactionExcept(
         const Transaction& transaction,
@@ -508,6 +531,15 @@ private:
     std::map<BlockHash, Block> orphans_{};
 
     std::thread ipv4_accept_thread_;
+    std::thread probe_thread_;
+    std::mutex probe_mutex_;
+    std::condition_variable probe_cv_;
+    std::deque<std::string> probe_queue_;
+    std::unordered_map<std::string, std::int64_t> probe_history_;   /* ip -> last probe ms */
+    std::int64_t last_probe_ms_{0};
+    std::uint16_t listen_port_{0};
+    std::atomic<std::uint64_t> probe_attempts_{0};
+    std::atomic<std::uint64_t> probe_successes_{0};
     std::thread ipv6_accept_thread_;
 };
 
