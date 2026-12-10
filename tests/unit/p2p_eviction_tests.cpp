@@ -10,36 +10,41 @@
 #include "core/serialize.hpp"
 #include "node/db.hpp"
 #include "node/p2p.hpp"
+#include "compat/net.hpp"
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <functional>
 #include <chrono>
 #include <filesystem>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 using namespace q512;
 
 namespace {
+#ifdef _WIN32
+unsigned long TestProcessId() { return static_cast<unsigned long>(GetCurrentProcessId()); }
+#else
+unsigned long TestProcessId() { return static_cast<unsigned long>(getpid()); }
+#endif
+} // namespace
+
+namespace {
 
 int ConnectFrom(const char* source, std::uint16_t port)
 {
-    const int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const int fd = net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (fd < 0) return -1;
     sockaddr_in local{};
     local.sin_family = AF_INET;
     inet_pton(AF_INET, source, &local.sin_addr);
-    if (bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) { close(fd); return -1; }
+    if (net::Bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) { net::Close(fd); return -1; }
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) { close(fd); return -1; }
+    if (net::Connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) { net::Close(fd); return -1; }
     return fd;
 }
 
@@ -71,7 +76,7 @@ int HelloFrom(const char* source, std::uint16_t port, const ChainState& chain)
     const int fd = ConnectFrom(source, port);
     if (fd < 0) return -1;
     const Bytes hello = HelloFrame(chain);
-    if (send(fd, hello.data(), hello.size(), 0) != static_cast<ssize_t>(hello.size())) { close(fd); return -1; }
+    if (net::Send(fd, hello.data(), hello.size(), 0) != static_cast<ssize_t>(hello.size())) { net::Close(fd); return -1; }
     return fd;
 }
 
@@ -80,10 +85,10 @@ bool ClosedByServer(int fd, std::chrono::milliseconds timeout = std::chrono::sec
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     timeval tv{0, 50'000};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    net::SetSockOpt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     Byte buffer[4096];
     while (std::chrono::steady_clock::now() < deadline) {
-        const ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+        const ssize_t got = net::Recv(fd, buffer, sizeof(buffer), 0);
         if (got == 0) return true;
         if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return true;
     }
@@ -210,7 +215,7 @@ int main()
     Q512_REQUIRE(chain.InitializeGenesis(BuildGenesisBlock(MainnetParams())));
     std::mutex chain_mutex;
     const auto handler = [](const Block&) { return BlockProcessingResult::Rejected; };
-    const std::uint16_t base = static_cast<std::uint16_t>(43000 + (getpid() % 1000) * 4);
+    const std::uint16_t base = static_cast<std::uint16_t>(43000 + (TestProcessId() % 1000) * 4);
 
     /* 1. Per-IP cap: a third link from one IP is refused, other IPs still fit. */
     {
@@ -229,7 +234,7 @@ int main()
         Q512_REQUIRE(b1 >= 0);
         Q512_REQUIRE(WaitFor([&] { return server.GetPeerAddresses().size() == 3; }));
         Q512_REQUIRE(server.GetInboundEvictionCount() == 0);
-        for (int fd : {a1, a2, a3, b1}) close(fd);
+        for (int fd : {a1, a2, a3, b1}) net::Close(fd);
         server.Stop();
     }
 
@@ -267,7 +272,7 @@ int main()
         const int early = HelloFrom("127.0.0.7", base + 1, chain);
         Q512_REQUIRE(early >= 0);
         Q512_REQUIRE(ClosedByServer(early) || server.GetInboundEvictionCount() == 2);
-        for (int fd : {lone, d1, d2, newcomer, early}) close(fd);
+        for (int fd : {lone, d1, d2, newcomer, early}) net::Close(fd);
         server.Stop();
     }
 
@@ -290,25 +295,25 @@ int main()
         Q512_REQUIRE(server.GetInboundEvictionCount() == 0);
         Q512_REQUIRE(!ClosedByServer(p1, std::chrono::milliseconds(100)));
         Q512_REQUIRE(!ClosedByServer(p2, std::chrono::milliseconds(100)));
-        for (int fd : {p1, p2, extra}) close(fd);
+        for (int fd : {p1, p2, extra}) net::Close(fd);
         server.Stop();
     }
 
     /* 4. Outbound back-off: a peer that accepts and immediately closes (a full
           v1.0.1 seed) is re-dialled after 10 s, 20 s, ... capped. */
     {
-        const int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        const int listener = net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         Q512_REQUIRE(listener >= 0);
-        const int on = 1; setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+        const int on = 1; net::SetSockOpt(listener, SOL_SOCKET, net::REUSE_ADDRESS_OPTION, &on, sizeof(on));
         sockaddr_in address{}; address.sin_family = AF_INET; address.sin_port = htons(base + 3);
         inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-        Q512_REQUIRE(bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
-        Q512_REQUIRE(listen(listener, 8) == 0);
+        Q512_REQUIRE(net::Bind(listener, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
+        Q512_REQUIRE(net::Listen(listener, 8) == 0);
         std::atomic<bool> stop{false};
         std::thread closer([&] {
             while (!stop) {
-                const int fd = accept(listener, nullptr, nullptr);
-                if (fd >= 0) close(fd);
+                const int fd = net::Accept(listener, nullptr, nullptr);
+                if (fd >= 0) net::Close(fd);
             }
         });
 
@@ -337,10 +342,10 @@ int main()
         Q512_REQUIRE(client.GetReconnectDelayMilliseconds(seed) <= 30'000);   /* capped */
         client.Stop();
         stop = true;
-        shutdown(listener, SHUT_RDWR);
-        close(listener);
+        net::Shutdown(listener, SHUT_RDWR);
+        net::Close(listener);
         const int poke = ConnectFrom("127.0.0.1", base + 3);
-        if (poke >= 0) close(poke);
+        if (poke >= 0) net::Close(poke);
         closer.join();
     }
 
