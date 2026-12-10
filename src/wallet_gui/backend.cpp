@@ -515,13 +515,12 @@ bool UnloadItem(Wallet& wallet, const wallet_cli::ScannedTransaction& item, cons
                 UnloadResult& result, std::string& error)
 {
     ++result.transactions_scanned;
-    if (!HasCargo(item.transaction)) return true;
-    ++result.cargos_found;
-    Bytes plain;
-    if (!wallet.DecryptNote(CargoCiphertext(item.transaction.payload), plain)) return true; // not for us
-    ++result.cargos_opened;
     std::vector<CargoFile> files;
-    UnpackCargo(plain, files);
+    const auto status = OpenCargo(wallet, item.transaction, files);
+    if (status == CargoOpenStatus::NoCargo) return true;
+    ++result.cargos_found;
+    if (status == CargoOpenStatus::NotForThisWallet) return true; // not for us
+    ++result.cargos_opened;
     const std::string folder = JoinPath(out_dir, std::to_string(item.height) + "-" + HexOf(item.txid).substr(0, 12));
     if (!MakeDirs(folder)) { error = "Could not create " + folder; return false; }
     for (const auto& file : files) {

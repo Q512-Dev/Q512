@@ -90,6 +90,7 @@ add_library(q512_core STATIC
     src/node/upnp.cpp
     src/node/rpc.cpp
     src/wallet/wallet.cpp
+    src/wallet/cargo.cpp
 )
 
 # Agent-Safe (the AI port) uses AF_UNIX IPC with Unix owner/permission
@@ -567,6 +568,12 @@ add_executable(q512_wallet_cli_tests
 target_link_libraries(q512_wallet_cli_tests PRIVATE q512_core)
 add_test(NAME q512_wallet_cli_tests COMMAND q512_wallet_cli_tests)
 
+add_executable(q512_wallet_cli_cargo_tests
+    tests/unit/wallet_cli_cargo_tests.cpp
+    src/wallet_cli/wallet_cli.cpp)
+target_link_libraries(q512_wallet_cli_cargo_tests PRIVATE q512_core)
+add_test(NAME q512_wallet_cli_cargo_tests COMMAND q512_wallet_cli_cargo_tests)
+
 add_executable(q512_wallet_reorg_rescan_tests
     tests/unit/wallet_reorg_rescan_tests.cpp
     src/wallet_cli/wallet_cli.cpp)
@@ -759,7 +766,6 @@ endif()
 option(Q512_BUILD_WALLET_GUI "Build q512-gui (Dear ImGui + SDL2 desktop wallet)" OFF)
 
 set(Q512_WALLET_GUI_LOGIC_SOURCES
-    src/wallet_gui/cargo.cpp
     src/wallet_gui/text_edit.cpp
     src/wallet_gui/backend.cpp
     src/wallet_gui/platform.cpp

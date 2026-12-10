@@ -416,6 +416,9 @@ bool LoadConfFile(Config& config)
         else if (key == "minewithoutpeers") {
             config.mine_without_peers = value == "1" || value == "true" || value == "yes";
         }
+        else if (key == "expert") {
+            // Wallet-only setting (q512-wallet expert mode); the node ignores it.
+        }
         else if (key == "datadir") {
             // Only honoured when the file was chosen with --conf (the default
             // file lives inside the data directory, so it cannot move it).

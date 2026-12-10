@@ -11,7 +11,7 @@ namespace q512::wallet_cli {
 
 inline constexpr std::size_t MAX_PASSWORD_LENGTH = 1024;
 
-enum class Command { Help, Create, Address, Balance, ListUnspent, Send, History, Rescan };
+enum class Command { Help, Create, Address, Balance, ListUnspent, Send, History, Rescan, Unload };
 
 struct Config
 {
@@ -24,7 +24,23 @@ struct Config
     std::string recipient{};
     Amount amount{0};
     std::uint64_t fee{0};
+    // v1.0.3 expert mode (cargo). Off unless --expert or expert=1 in --conf.
+    bool expert{false};
+    std::string conf_path{};
+    std::vector<std::string> cargo_files{};
+    std::string cargo_key{};
+    std::string out_dir{};
+    bool have_unload_height{false};
+    std::uint64_t unload_height{0};
+    std::string unload_txid{};
 };
+
+// Warning printed whenever expert mode is on.
+const char* ExpertWarning() noexcept;
+// True when the conf file has expert=1 (or true). Missing file is false.
+bool ConfEnablesExpert(const std::string& path);
+// True when the command line uses expert-only features.
+bool UsesExpertFeatures(const Config& config) noexcept;
 
 struct UnspentOutput
 {

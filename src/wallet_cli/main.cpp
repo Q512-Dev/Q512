@@ -2,8 +2,13 @@
 
 #include "miner/rpc_client.hpp"
 #include "crypto/hash.hpp"
+#include "wallet/cargo.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <map>
 
@@ -80,6 +85,78 @@ bool Rescan(const q512::wallet_cli::Config& config, q512::Wallet& wallet,const s
     }
     return true;
 }
+
+bool SealCargoFiles(const q512::wallet_cli::Config& config, q512::EncryptedPayload& payload)
+{
+    std::vector<q512::cargo::CargoFile> files;
+    for (const auto& path : config.cargo_files) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) { std::cerr << "cannot read cargo file " << path << '\n'; return false; }
+        q512::cargo::CargoFile file;
+        file.name = q512::cargo::SafeCargoFileName(std::filesystem::path(path).filename().string());
+        file.data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        if (file.data.size() > q512::cargo::CARGO_CAPACITY) { std::cerr << "cargo file " << path << " is over 512 bytes\n"; return false; }
+        files.push_back(std::move(file));
+    }
+    q512::Bytes key, packed; std::string error;
+    if (!q512::cargo::ParseCargoKey(config.cargo_key, key)) { std::cerr << "invalid cargo key\n"; return false; }
+    if (!q512::cargo::PackCargo(files, packed, error) || !q512::cargo::SealCargo(packed, key, payload, error)) { std::cerr << error << '\n'; return false; }
+    std::cerr << "cargo_bytes=" << packed.size() << '\n';
+    return true;
+}
+
+bool UnloadItem(const q512::Wallet& wallet, const q512::wallet_cli::ScannedTransaction& item, const std::string& out_dir,
+                std::size_t& found, std::size_t& opened, std::size_t& written)
+{
+    std::vector<q512::cargo::CargoFile> files;
+    const auto status = q512::cargo::OpenCargo(wallet, item.transaction, files);
+    if (status == q512::cargo::CargoOpenStatus::NoCargo) return true;
+    ++found;
+    if (status == q512::cargo::CargoOpenStatus::NotForThisWallet) return true;
+    ++opened;
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string id; for (q512::Byte byte : item.txid) { id += digits[byte >> 4]; id += digits[byte & 15]; }
+    const auto u8 = (std::filesystem::u8path(out_dir) / (std::to_string(item.height) + "-" + id.substr(0, 12))).u8string();
+    const std::string folder(u8.begin(), u8.end());
+    std::string error;
+    if (!q512::cargo::WriteCargoFiles(folder, files, written, error)) { std::cerr << error << '\n'; return false; }
+    std::cout << "cargo txid=" << id << " height=" << item.height << " files=" << files.size() << " folder=" << folder << '\n';
+    return true;
+}
+
+bool Unload(const q512::wallet_cli::Config& config, const q512::Wallet& wallet)
+{
+    q512::Bytes commitment;
+    if (!q512::wallet_cli::ParseOwnership(q512::wallet_cli::OwnershipHex(wallet), config.network, commitment)) return false;
+    q512::miner::RpcClient rpc(config.rpc_host, config.rpc_port);
+    std::size_t scanned_count = 0, found = 0, opened = 0, written = 0;
+    std::uint64_t start = config.have_unload_height ? config.unload_height : 0, tip = 0;
+    bool matched = false;
+    do {
+        std::string response; std::vector<q512::wallet_cli::ScannedTransaction> scanned; std::uint64_t next = 0;
+        const std::uint64_t blocks = config.have_unload_height ? 1 : 16;
+        if (!rpc.Call(q512::wallet_cli::BuildScanWalletTransactionsRequest(commitment, start, blocks), response) ||
+            !q512::wallet_cli::ParseScanWalletTransactionsResponse(response, tip, next, scanned) || next <= start) {
+            std::cerr << "chain scan failed (is q512d running?)\n"; return false;
+        }
+        for (const auto& item : scanned) {
+            if (config.have_unload_height) {
+                static constexpr char digits[] = "0123456789abcdef";
+                std::string id; for (q512::Byte byte : item.txid) { id += digits[byte >> 4]; id += digits[byte & 15]; }
+                std::string want = config.unload_txid; for (auto& ch : want) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                if (id != want) continue;
+                matched = true;
+            }
+            ++scanned_count;
+            if (!UnloadItem(wallet, item, config.out_dir, found, opened, written)) return false;
+        }
+        start = next;
+    } while (!config.have_unload_height && start <= tip);
+    if (config.have_unload_height && !matched) { std::cerr << "transaction not found at that height\n"; return false; }
+    std::cout << "transactions_scanned=" << scanned_count << " cargos_found=" << found
+              << " cargos_opened=" << opened << " files_written=" << written << '\n';
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -87,6 +164,11 @@ int main(int argc, char** argv)
     q512::wallet_cli::Config config;
     if (!q512::wallet_cli::ParseArguments(argc, argv, config)) { Usage(); return 1; }
     if (config.command == q512::wallet_cli::Command::Help) { Usage(); return 0; }
+    if (q512::wallet_cli::UsesExpertFeatures(config) && !config.expert) {
+        std::cerr << "cargo commands need expert mode: add --expert (or expert=1 in the file given by --conf)\n";
+        return 1;
+    }
+    if (config.expert) std::cerr << q512::wallet_cli::ExpertWarning();
 
     q512::Wallet wallet;
     if (config.command == q512::wallet_cli::Command::Create) {
@@ -115,6 +197,14 @@ int main(int argc, char** argv)
             if (!q512::wallet_cli::ParseOwnership(q512::wallet_cli::OwnershipHex(wallet), config.network, commitment) || !rpc.Call(q512::wallet_cli::BuildScanWalletTransactionsRequest(commitment, 0, 1), response) || !q512::wallet_cli::ParseScanWalletTransactionsResponse(response, tip, next, ignored)) { std::cerr << "wallet history query failed\n"; return 1; }
         }
         std::cout << q512::wallet_cli::FormatHistory(wallet.History(), tip); return 0;
+    }
+
+    if (config.command == q512::wallet_cli::Command::Unload) {
+        std::string password;PasswordGuard guard{password};if(!AcquirePassword(config,password))return 1;
+        if (!wallet.Unlock(password)) { std::cerr << "wallet unlock failed\n"; return 1; }
+        if (!Unload(config, wallet)) { wallet.Lock(); return 1; }
+        wallet.Lock();
+        return 0;
     }
 
     std::vector<q512::wallet_cli::UnspentOutput> outputs;
@@ -146,7 +236,15 @@ int main(int argc, char** argv)
     std::vector<q512::WalletOutput> available; available.reserve(outputs.size());
     for (const auto& output : outputs) available.push_back(output.wallet_output);
     q512::Transaction transaction;
-    if (!wallet.CreateSpend(available, recipient, config.amount, config.fee, transaction, q512::ParamsForNetwork(config.network))) { std::cerr << "unable to create spend\n"; return 1; }
+    bool created = false;
+    if (config.cargo_files.empty()) {
+        created = wallet.CreateSpend(available, recipient, config.amount, config.fee, transaction, q512::ParamsForNetwork(config.network));
+    } else {
+        q512::EncryptedPayload payload;
+        if (!SealCargoFiles(config, payload)) return 1;
+        created = wallet.CreateSpend(available, recipient, config.amount, config.fee, payload, transaction, q512::ParamsForNetwork(config.network));
+    }
+    if (!created) { std::cerr << "unable to create spend\n"; return 1; }
     q512::miner::RpcClient rpc(config.rpc_host, config.rpc_port);
     std::string response, status, txid;
     if (!rpc.Call(q512::wallet_cli::BuildSendRawTransactionRequest(transaction), response) ||

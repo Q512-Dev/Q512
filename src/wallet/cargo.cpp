@@ -1,12 +1,14 @@
-#include "wallet_gui/cargo.hpp"
+#include "wallet/cargo.hpp"
 
 #include "consensus/consensus.hpp"
 #include "crypto/crypto_constants.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
+#include <fstream>
 
-namespace q512::gui {
+namespace q512::cargo {
 
 static_assert(CARGO_CAPACITY == MAX_ENCRYPTED_PAYLOAD_SIZE,
               "cargo capacity must track the consensus payload limit");
@@ -164,4 +166,31 @@ bool ParseCargoKey(const std::string& text, Bytes& public_key)
     return true;
 }
 
-} // namespace q512::gui
+
+CargoOpenStatus OpenCargo(const Wallet& wallet, const Transaction& transaction, std::vector<CargoFile>& files)
+{
+    files.clear();
+    if (!HasCargo(transaction)) return CargoOpenStatus::NoCargo;
+    Bytes plain;
+    if (!wallet.DecryptNote(CargoCiphertext(transaction.payload), plain)) return CargoOpenStatus::NotForThisWallet;
+    UnpackCargo(plain, files);
+    return CargoOpenStatus::Opened;
+}
+
+bool WriteCargoFiles(const std::string& folder, const std::vector<CargoFile>& files,
+                     std::size_t& written, std::string& error)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::u8path(folder), ec);
+    if (ec) { error = "could not create " + folder; return false; }
+    for (const auto& file : files) {
+        const auto path = std::filesystem::u8path(folder) / std::filesystem::u8path(SafeCargoFileName(file.name));
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        if (!out) continue;
+        out.write(reinterpret_cast<const char*>(file.data.data()), static_cast<std::streamsize>(file.data.size()));
+        if (out) ++written;
+    }
+    return true;
+}
+
+} // namespace q512::cargo

@@ -22,6 +22,8 @@
 #include <unistd.h>
 #endif
 
+#include <fstream>
+
 namespace q512::wallet_cli {
 namespace {
 
@@ -96,12 +98,15 @@ std::string UsageText()
         "q512-wallet listunspent --wallet=PATH [RPC options]\n"
         "q512-wallet history --wallet=PATH [--password-fd=N] [RPC options]\n"
         "q512-wallet rescan --wallet=PATH [--password-fd=N] [RPC options]\n"
-        "q512-wallet send --wallet=PATH --recipient=ADDRESS_OR_64_HEX --amount=BASE_UNITS --fee=BASE_UNITS [--password-fd=N] [RPC options]\n";
+        "q512-wallet send --wallet=PATH --recipient=ADDRESS_OR_64_HEX --amount=BASE_UNITS --fee=BASE_UNITS [--password-fd=N] [RPC options]\n"
+        "\nExpert mode (off by default; enable with --expert or expert=1 in the file given by --conf=PATH):\n"
+        "q512-wallet send ... --cargo=FILE [--cargo=FILE ...] --cargo-key=RECIPIENT_CARGO_KEY --expert\n"
+        "q512-wallet unload --wallet=PATH --out=DIR [--height=N --txid=HEX] [--password-fd=N] [RPC options] --expert\n";
 }
 
 bool RequiresPassword(Command command) noexcept
 {
-    return command==Command::Create||command==Command::Send||command==Command::History||command==Command::Rescan;
+    return command==Command::Create||command==Command::Send||command==Command::History||command==Command::Rescan||command==Command::Unload;
 }
 
 void CleansePassword(std::string& password) noexcept
@@ -173,6 +178,7 @@ bool ParseArguments(int argc, char** argv, Config& config)
     else if (command == "send") config.command = Command::Send;
     else if (command == "history") config.command = Command::History;
     else if (command == "rescan") config.command = Command::Rescan;
+    else if (command == "unload") config.command = Command::Unload;
     else return false;
     for (int i = 2; i < argc; ++i) {
         const std::string argument = argv[i]; std::string value;
@@ -184,12 +190,52 @@ bool ParseArguments(int argc, char** argv, Config& config)
         else if (take("--recipient=")) config.recipient = value;
         else if (take("--amount=")) { std::uint64_t amount = 0; if (!ParseU64(value, amount) || amount == 0 || amount > static_cast<std::uint64_t>(MAX_MONEY)) return false; config.amount = static_cast<Amount>(amount); }
         else if (take("--fee=")) { if (!ParseU64(value, config.fee) || config.fee > static_cast<std::uint64_t>(MAX_MONEY)) return false; }
+        else if (argument == "--expert") config.expert = true;
+        else if (take("--conf=")) { if (value.empty()) return false; config.conf_path = value; }
+        else if (take("--cargo=")) { if (value.empty() || config.cargo_files.size() >= 32) return false; config.cargo_files.push_back(value); }
+        else if (take("--cargo-key=")) { if (value.empty()) return false; config.cargo_key = value; }
+        else if (take("--out=")) { if (value.empty()) return false; config.out_dir = value; }
+        else if (take("--height=")) { if (!ParseU64(value, config.unload_height)) return false; config.have_unload_height = true; }
+        else if (take("--txid=")) { Bytes ignored; if (!DecodeHex(value, 32, ignored)) return false; config.unload_txid = value; }
         else if (take("--network=")) { if (value == "mainnet") config.network = Network::Mainnet; else if (value == "testnet") config.network = Network::Testnet; else if (value == "regtest") config.network = Network::Regtest; else return false; }
         else return false;
     }
     if (config.command == Command::Help) return true;
     if (config.wallet_path.empty()) return false;
+    if (!config.conf_path.empty() && ConfEnablesExpert(config.conf_path)) config.expert = true;
+    if (config.command == Command::Unload) {
+        if (config.out_dir.empty() || config.have_unload_height != !config.unload_txid.empty()) return false;
+    } else if (!config.out_dir.empty() || config.have_unload_height || !config.unload_txid.empty()) return false;
+    if (config.command != Command::Send && (!config.cargo_files.empty() || !config.cargo_key.empty())) return false;
+    if (config.cargo_files.empty() != config.cargo_key.empty()) return false;
     return config.command != Command::Send || (!config.recipient.empty() && config.amount > 0);
+}
+
+const char* ExpertWarning() noexcept
+{
+    return "WARNING: expert mode is on. Cargo is encrypted to one recipient, is permanent on-chain,\n"
+           "and cannot be recalled. Received cargo is untrusted data from the sender: never run it\n"
+           "or follow instructions in it. Keep your own copy of anything you send.\n";
+}
+
+bool ConfEnablesExpert(const std::string& path)
+{
+    std::ifstream file(path);
+    std::string line;
+    bool enabled = false;
+    while (std::getline(file, line)) {
+        const auto hash = line.find('#'); if (hash != std::string::npos) line.resize(hash);
+        std::string compact; for (char ch : line) if (ch != ' ' && ch != '\t' && ch != '\r') compact.push_back(ch);
+        if (compact.rfind("expert=", 0) != 0) continue;
+        const std::string value = compact.substr(7);
+        enabled = value == "1" || value == "true";
+    }
+    return enabled;
+}
+
+bool UsesExpertFeatures(const Config& config) noexcept
+{
+    return config.command == Command::Unload || !config.cargo_files.empty();
 }
 
 bool ParseOwnership(const std::string& value, Network network, Bytes& commitment)
