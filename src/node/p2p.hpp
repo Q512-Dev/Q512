@@ -31,6 +31,9 @@ class Mempool;
    get in. v1.0.0/v1.0.1 used a fixed 48 with no eviction. */
 inline constexpr std::size_t P2P_MAX_INBOUND_PEERS = 125;
 inline constexpr std::size_t P2P_MAX_OUTBOUND_PEERS = 12;
+/* Gossip-learned outbound connections stop at this many (configured
+   persistent peers / addnode are still dialled up to the maximum). */
+inline constexpr std::size_t P2P_OUTBOUND_GOSSIP_TARGET = 4;
 inline constexpr std::size_t P2P_MAX_INBOUND_PER_SOURCE = 8;
 inline constexpr std::size_t P2P_MAX_ACTIVE_PEERS =
     P2P_MAX_INBOUND_PEERS + P2P_MAX_OUTBOUND_PEERS + 4;
@@ -364,6 +367,7 @@ private:
     void RememberGossipAddress(const NetworkEndpoint& endpoint);
     bool AddressAllowedForGossip(const NetworkEndpoint& endpoint) const;
     bool AcceptAddrMessage(const std::shared_ptr<Peer>& peer);
+    bool HasInboundPeerFromHost(const std::string& host) const;
 
     void BroadcastTransactionExcept(
         const Transaction& transaction,

@@ -238,6 +238,10 @@ if(Q512_BUILD_TEST_SUITE)
     target_link_libraries(q512_address_book_tests PRIVATE q512_core)
     add_test(NAME q512_address_book_tests COMMAND q512_address_book_tests)
 
+    add_executable(q512_outbound_discovery_tests tests/unit/outbound_discovery_tests.cpp)
+    target_link_libraries(q512_outbound_discovery_tests PRIVATE q512_core)
+    add_test(NAME q512_outbound_discovery_tests COMMAND q512_outbound_discovery_tests)
+
     add_executable(q512_subsidy_tests tests/unit/subsidy_tests.cpp)
     target_link_libraries(q512_subsidy_tests PRIVATE q512_core)
     add_test(NAME q512_subsidy_tests COMMAND q512_subsidy_tests)

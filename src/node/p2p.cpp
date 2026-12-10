@@ -503,6 +503,7 @@ struct P2PServer::Peer
     std::atomic<std::uint64_t> last_header_height_atomic{0};
     /* v1.0.3 optional "subver": sent once after the handshake, accepted once. */
     std::atomic<bool> subver_sent{false};
+    std::atomic<bool> getaddr_sent{false};
     std::mutex subver_mutex;
     std::string subver{};
     std::int64_t last_addr_message_ms{0};   /* peer-thread owned; 0 = none yet */
@@ -2060,6 +2061,13 @@ bool P2PServer::HandleMessage(
 
         SendAddresses(peer);
 
+        /* Ask once for the peer's address book (v1.0.0+ answers `getaddr`). */
+        if (!peer->getaddr_sent.exchange(true)) {
+            if (!SendMessage(peer, "getaddr", Bytes{})) {
+                return false;
+            }
+        }
+
         /* v1.0.3+: announce our software version once, right after the
            handshake. Older peers ignore the unknown message type. */
         if (!peer->subver_sent.exchange(true)) {
@@ -3004,6 +3012,17 @@ void P2PServer::RememberAddress(const NetworkEndpoint& endpoint)
     RememberAddressLocked(endpoint);
 }
 
+bool P2PServer::HasInboundPeerFromHost(const std::string& host) const
+{
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    for (const auto& peer : peers_) {
+        if (peer && peer->fd >= 0 && peer->inbound && peer->source_address == host) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool P2PServer::AcceptAddrMessage(const std::shared_ptr<Peer>& peer)
 {
     /* At most one `addr` message per peer per 10 s. Extra ones are ignored
@@ -3605,7 +3624,9 @@ std::size_t P2PServer::MaintainConnections()
         }
     }
 
-    if (GetOutboundPeerCount() >= transport_limits_.max_outbound_peers) {
+    const std::size_t gossip_target = std::min<std::size_t>(
+        P2P_OUTBOUND_GOSSIP_TARGET, transport_limits_.max_outbound_peers);
+    if (GetOutboundPeerCount() >= gossip_target) {
         return made;
     }
 
@@ -3613,12 +3634,13 @@ std::size_t P2PServer::MaintainConnections()
     std::size_t dials = 0;
     for (const auto& endpoint : GetKnownAddresses()) {
         if (dials >= MAX_GOSSIP_DIALS_PER_ROUND ||
-            GetOutboundPeerCount() >= transport_limits_.max_outbound_peers) {
+            GetOutboundPeerCount() >= gossip_target) {
             break;
         }
         if (is_self(endpoint) ||
             std::find(persistent.begin(), persistent.end(), endpoint) != persistent.end() ||
-            HasPeerEndpoint(RenderEndpoint(endpoint))) {
+            HasPeerEndpoint(RenderEndpoint(endpoint)) ||
+            HasInboundPeerFromHost(endpoint.host)) {
             continue;
         }
         const std::string key = RenderEndpoint(endpoint);
