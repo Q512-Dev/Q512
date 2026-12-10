@@ -122,6 +122,15 @@ private:
     std::string ScanWalletTransactions(
         const std::string& request);
 
+    /* v1.0.3 builder RPC (read-only, loopback). */
+    std::string GetBlockVerbose(const std::string& request);
+    std::string GetTransactionRpc(const std::string& request);
+    std::string GetAddressBalance(const std::string& request);
+    std::string GetRichList(const std::string& request);
+    std::string ListCargo(const std::string& request);
+    std::string TransactionJson(const Transaction& transaction, std::size_t index, bool include_hex) const;
+    bool LoadActiveBlock(const BlockHash& hash, Block& block, Bytes& serialized, std::uint64_t& height) const;
+
     std::string AddNode(
         const std::string& request);
 

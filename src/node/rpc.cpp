@@ -1,4 +1,5 @@
 #include "node/rpc.hpp"
+#include "core/address.hpp"
 
 #include "crypto/hash.hpp"
 
@@ -30,6 +31,7 @@
 namespace q512 {
 
 namespace {
+bool BuilderHasKey(const std::string& json, const char* key);
 
 constexpr std::size_t MAX_RPC_REQUEST =
     2 * MAX_BLOCK_SIZE + 64 * 1024;
@@ -1150,6 +1152,9 @@ std::string RPCServer::HandleRequest(
         if (method ==
             "getblock") {
 
+            if (BuilderHasKey(request, "height") || BuilderHasKey(request, "verbosity")) {
+                return GetBlockVerbose(request);
+            }
             return GetBlock(request);
         }
 
@@ -1197,6 +1202,19 @@ std::string RPCServer::HandleRequest(
 
         if (method == "scanwallettransactions") {
             return ScanWalletTransactions(request);
+        }
+
+        if (method == "gettransaction") {
+            return GetTransactionRpc(request);
+        }
+        if (method == "getaddressbalance") {
+            return GetAddressBalance(request);
+        }
+        if (method == "getrichlist") {
+            return GetRichList(request);
+        }
+        if (method == "listcargo") {
+            return ListCargo(request);
         }
 
         if (method == "addnode") {
@@ -1968,6 +1986,31 @@ void RPCServer::NotifyTipChanged(
     tip_cv_.notify_all();
 }
 
+namespace {
+/* txcount / cargocount of the active block at `height` (v1.0.3). */
+std::string TipCountFields(NodeDB& db, ChainState& chain, std::uint64_t height)
+{
+    std::size_t txcount = 0;
+    std::size_t cargocount = 0;
+    BlockHash hash;
+    Bytes serialized;
+    Block block;
+    if (chain.GetActiveBlockHash(height, hash) && db.GetBlock(hash, serialized) &&
+        DeserializeBlock(serialized, block)) {
+        txcount = block.transactions.size();
+        for (const auto& tx : block.transactions) {
+            const auto& p = tx.payload;
+            if (!p.kem_ciphertext.empty() || !p.nonce.empty() || !p.tag.empty() ||
+                !p.ciphertext.empty()) {
+                ++cargocount;
+            }
+        }
+    }
+    return ",\"txcount\":" + std::to_string(txcount) +
+           ",\"cargocount\":" + std::to_string(cargocount);
+}
+} // namespace
+
 std::string RPCServer::WaitForNewBlock(const std::string& request)
 {
     BlockHash watch{};
@@ -1983,8 +2026,8 @@ std::string RPCServer::WaitForNewBlock(const std::string& request)
     }
 
     std::uint64_t timeout_ms = 1000;
-    if (ExtractUnsigned(request, "timeout", timeout_ms) && timeout_ms > 5000) {
-        timeout_ms = 5000;
+    if (ExtractUnsigned(request, "timeout", timeout_ms) && timeout_ms > 60000) {
+        timeout_ms = 60000;   /* v1.0.3: cap raised from 5 s to 60 s */
     }
 
     const auto current = [&]() {
@@ -2005,12 +2048,18 @@ std::string RPCServer::WaitForNewBlock(const std::string& request)
     };
 
     auto [tip, height] = current();
+    const auto count_fields = [&](std::uint64_t h, bool changed) {
+        if (!changed) return std::string(",\"txcount\":0,\"cargocount\":0");
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        return TipCountFields(db_, chain_, h);
+    };
     if (!have_watch || tip != watch) {
         return JsonOk(
             "{"
             "\"height\":" + std::to_string(height) + ","
             "\"bestblockhash\":\"" + HashToString(tip) + "\"" +
             sync_fields() +
+            count_fields(height, have_watch) +
             "}");
     }
 
@@ -2030,7 +2079,418 @@ std::string RPCServer::WaitForNewBlock(const std::string& request)
         "\"height\":" + std::to_string(latest_height) + ","
         "\"bestblockhash\":\"" + HashToString(latest) + "\"" +
         sync_fields() +
+        count_fields(latest_height, latest != watch) +
         "}");
+}
+
+
+/* ---- v1.0.3 builder RPC ------------------------------------------------
+   Read-only. Loopback only (the RPC listener binds 127.0.0.1). Cargo is
+   reported as metadata (presence, format, sizes) and, when asked, as
+   ciphertext hex. Plaintext is never returned by q512d. */
+
+namespace {
+
+bool BuilderHasKey(const std::string& json, const char* key)
+{
+    std::size_t position = 0;
+    return FindUniqueTopLevelValue(json, key, position);
+}
+
+bool ExtractBool(const std::string& json, const char* key, bool& value)
+{
+    std::size_t position = 0;
+    if (!FindUniqueTopLevelValue(json, key, position)) return false;
+    if (json.compare(position, 4, "true") == 0) { value = true; return true; }
+    if (json.compare(position, 5, "false") == 0) { value = false; return true; }
+    return false;
+}
+
+bool ParseHashHex(const std::string& text, BlockHash& hash)
+{
+    if (text.size() != 64) return false;
+    for (std::size_t i = 0; i < 32; ++i) {
+        unsigned value = 0;
+        for (int n = 0; n < 2; ++n) {
+            const char c = text[i * 2 + n];
+            value <<= 4;
+            if (c >= '0' && c <= '9') value |= static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') value |= static_cast<unsigned>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') value |= static_cast<unsigned>(c - 'A' + 10);
+            else return false;
+        }
+        hash[i] = static_cast<std::uint8_t>(value);
+    }
+    return true;
+}
+
+bool HasCargoPayload(const Transaction& transaction)
+{
+    const auto& p = transaction.payload;
+    return !p.kem_ciphertext.empty() || !p.nonce.empty() ||
+           !p.tag.empty() || !p.ciphertext.empty();
+}
+
+std::string CargoJson(const Transaction& transaction)
+{
+    const auto& p = transaction.payload;
+    return std::string("{\"present\":") + (HasCargoPayload(transaction) ? "true" : "false") +
+        ",\"format\":" + std::to_string(static_cast<unsigned>(p.version)) +
+        ",\"ciphertextsize\":" + std::to_string(p.ciphertext.size()) +
+        ",\"kemsize\":" + std::to_string(p.kem_ciphertext.size()) + "}";
+}
+
+std::string CommitmentAddress(const Bytes& script, Network network)
+{
+    if (script.size() != LEGACY_OWNER_COMMITMENT_SIZE) return std::string();
+    Hash256 commitment{};
+    std::copy(script.begin(), script.end(), commitment.begin());
+    return EncodeAddress(network, commitment);
+}
+
+} // namespace
+
+std::string RPCServer::TransactionJson(
+    const Transaction& transaction,
+    std::size_t index,
+    bool include_hex) const
+{
+    const Network network = chain_.Params().network;
+    const TxId txid = TransactionId(transaction);
+    const bool coinbase = index == 0;
+    std::string json = "{\"txid\":\"" + HashToString(txid) +
+        "\",\"index\":" + std::to_string(index) +
+        ",\"coinbase\":" + (coinbase ? "true" : "false") +
+        ",\"size\":" + std::to_string(SerializeTransaction(transaction).size()) +
+        ",\"fee\":" + std::to_string(transaction.fee) + ",\"vin\":[";
+    if (!coinbase) {
+        for (std::size_t i = 0; i < transaction.inputs.size(); ++i) {
+            if (i != 0) json += ',';
+            json += "{\"txid\":\"" + HashToString(transaction.inputs[i].previous.txid) +
+                "\",\"vout\":" + std::to_string(transaction.inputs[i].previous.index) + "}";
+        }
+    }
+    json += "],\"vout\":[";
+    for (std::size_t i = 0; i < transaction.outputs.size(); ++i) {
+        if (i != 0) json += ',';
+        const std::string address = CommitmentAddress(transaction.outputs[i].script, network);
+        json += "{\"n\":" + std::to_string(i) +
+            ",\"value\":" + std::to_string(transaction.outputs[i].value) +
+            ",\"address\":" + (address.empty() ? std::string("null") : "\"" + address + "\"") + "}";
+    }
+    json += "],\"cargo\":" + CargoJson(transaction);
+    if (include_hex) {
+        json += ",\"hex\":\"" + BytesToHex(SerializeTransaction(transaction)) + "\"";
+    }
+    json += "}";
+    return json;
+}
+
+bool RPCServer::LoadActiveBlock(
+    const BlockHash& hash,
+    Block& block,
+    Bytes& serialized,
+    std::uint64_t& height) const
+{
+    /* Caller holds chain_mutex_. */
+    if (!chain_.GetActiveBlockHeight(hash, height)) return false;
+    if (!db_.GetBlock(hash, serialized)) return false;
+    return DeserializeBlock(serialized, block);
+}
+
+std::string RPCServer::GetBlockVerbose(const std::string& request)
+{
+    const bool have_hash = BuilderHasKey(request, "hash");
+    const bool have_height = BuilderHasKey(request, "height");
+    std::uint64_t verbosity = 1;
+    const bool have_verbosity = BuilderHasKey(request, "verbosity");
+    if (have_verbosity && (!ExtractUnsigned(request, "verbosity", verbosity) || verbosity > 2)) {
+        return JsonError("invalid-verbosity");
+    }
+    if (!have_verbosity) {
+        /* Old clients send only "hash" and expect {hash,size}. */
+        verbosity = have_height ? 1 : 0;
+    }
+    if (have_hash == have_height) {
+        return JsonError(have_hash ? "hash-and-height" : "missing-hash");
+    }
+
+    BlockHash hash{};
+    Block block;
+    Bytes serialized;
+    std::uint64_t height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (have_hash) {
+            std::string text;
+            if (!ExtractString(request, "hash", text) || !ParseHashHex(text, hash)) {
+                return JsonError("invalid-hash");
+            }
+        }
+        else {
+            std::uint64_t wanted = 0;
+            if (!ExtractUnsigned(request, "height", wanted)) return JsonError("invalid-height");
+            if (!chain_.GetActiveBlockHash(wanted, hash)) return JsonError("block-not-found");
+        }
+        if (!LoadActiveBlock(hash, block, serialized, height)) {
+            return JsonError("block-not-found");
+        }
+    }
+
+    std::string json = "{\"hash\":\"" + HashToString(hash) +
+        "\",\"size\":" + std::to_string(serialized.size());
+    if (verbosity == 0) {
+        return JsonOk(json + "}");
+    }
+    json += ",\"height\":" + std::to_string(height) +
+        ",\"time\":" + std::to_string(block.header.timestamp) +
+        ",\"bits\":" + std::to_string(block.header.bits) +
+        ",\"nonce\":" + std::to_string(block.header.nonce) +
+        ",\"merkleroot\":\"" + HashToString(block.header.merkle_root) + "\"" +
+        ",\"previousblockhash\":\"" + HashToString(block.header.previous_block) + "\"" +
+        ",\"txcount\":" + std::to_string(block.transactions.size()) + ",\"txs\":[";
+    for (std::size_t i = 0; i < block.transactions.size(); ++i) {
+        if (i != 0) json += ',';
+        json += TransactionJson(block.transactions[i], i, false);
+    }
+    json += "]";
+    if (verbosity == 2) {
+        json += ",\"hex\":\"" + BytesToHex(serialized) + "\"";
+    }
+    json += "}";
+    return JsonOk(json);
+}
+
+std::string RPCServer::GetTransactionRpc(const std::string& request)
+{
+    std::string txid_text;
+    if (!ExtractString(request, "txid", txid_text)) return JsonError("missing-txid");
+    BlockHash txid{};
+    if (!ParseHashHex(txid_text, txid)) return JsonError("invalid-txid");
+    const bool have_hash = BuilderHasKey(request, "blockhash");
+    const bool have_height = BuilderHasKey(request, "height");
+    if (have_hash == have_height) {
+        return JsonError(have_hash ? "blockhash-and-height" : "missing-blockhash-or-height");
+    }
+
+    BlockHash hash{};
+    Block block;
+    Bytes serialized;
+    std::uint64_t height = 0;
+    std::uint64_t tip_height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        tip_height = chain_.Height();
+        if (have_hash) {
+            std::string text;
+            if (!ExtractString(request, "blockhash", text) || !ParseHashHex(text, hash)) {
+                return JsonError("invalid-blockhash");
+            }
+        }
+        else {
+            std::uint64_t wanted = 0;
+            if (!ExtractUnsigned(request, "height", wanted)) return JsonError("invalid-height");
+            if (!chain_.GetActiveBlockHash(wanted, hash)) return JsonError("block-not-found");
+        }
+        if (!LoadActiveBlock(hash, block, serialized, height)) return JsonError("block-not-found");
+    }
+    for (std::size_t i = 0; i < block.transactions.size(); ++i) {
+        if (TransactionId(block.transactions[i]) != txid) continue;
+        std::string json = TransactionJson(block.transactions[i], i, false);
+        json.pop_back();   /* drop closing brace */
+        json += ",\"blockhash\":\"" + HashToString(hash) +
+            "\",\"height\":" + std::to_string(height) +
+            ",\"confirmations\":" + std::to_string(tip_height - height + 1) + "}";
+        return JsonOk(json);
+    }
+    return JsonError("transaction-not-found");
+}
+
+std::string RPCServer::GetAddressBalance(const std::string& request)
+{
+    std::string address;
+    if (!ExtractString(request, "address", address)) return JsonError("missing-address");
+    Hash256 commitment{};
+    if (!DecodeAddress(address, chain_.Params().network, commitment)) {
+        return JsonError("invalid-address");
+    }
+    bool list = false;
+    if (BuilderHasKey(request, "listutxos") && !ExtractBool(request, "listutxos", list)) {
+        return JsonError("invalid-listutxos");
+    }
+    std::uint64_t balance = 0;
+    std::size_t count = 0;
+    std::uint64_t height = 0;
+    std::vector<OwnedUtxo> outputs;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        if (!chain_.GetAddressBalance(Bytes(commitment.begin(), commitment.end()),
+                                      balance, count, list ? 1000 : 0, outputs)) {
+            return JsonError("address-balance-unavailable");
+        }
+        height = chain_.Height();
+    }
+    std::string json = "{\"address\":\"" + EscapeJson(address) +
+        "\",\"balance\":" + std::to_string(balance) +
+        ",\"utxocount\":" + std::to_string(count) +
+        ",\"height\":" + std::to_string(height);
+    if (list) {
+        json += ",\"utxos\":[";
+        for (std::size_t i = 0; i < outputs.size(); ++i) {
+            if (i != 0) json += ',';
+            const OwnedUtxo& o = outputs[i];
+            json += "{\"txid\":\"" + HashToString(o.outpoint.txid) +
+                "\",\"vout\":" + std::to_string(o.outpoint.index) +
+                ",\"value\":" + std::to_string(o.entry.output.value) +
+                ",\"originatingheight\":" + std::to_string(o.entry.originating_height) +
+                ",\"coinbase\":" + (o.entry.coinbase ? "true" : "false") +
+                ",\"spendable\":" + (o.spendable ? "true" : "false") + "}";
+        }
+        json += "]";
+    }
+    return JsonOk(json + "}");
+}
+
+std::string RPCServer::GetRichList(const std::string& request)
+{
+    std::uint64_t count = 25;
+    if (BuilderHasKey(request, "count") && !ExtractUnsigned(request, "count", count)) {
+        return JsonError("invalid-count");
+    }
+    if (count == 0 || count > 250) return JsonError("invalid-count");
+
+    std::vector<ChainState::AddressBalance> balances;
+    std::uint64_t height = 0;
+    std::size_t total_utxos = 0;
+    Network network = Network::Mainnet;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        chain_.GetAddressBalances(balances);
+        height = chain_.Height();
+        total_utxos = chain_.ActiveUtxoCount();
+        network = chain_.Params().network;
+    }
+    std::sort(balances.begin(), balances.end(),
+              [](const ChainState::AddressBalance& a, const ChainState::AddressBalance& b) {
+                  if (a.balance != b.balance) return a.balance > b.balance;
+                  return a.commitment < b.commitment;
+              });
+    std::string json = "{\"height\":" + std::to_string(height) +
+        ",\"totaladdresses\":" + std::to_string(balances.size()) +
+        ",\"totalutxos\":" + std::to_string(total_utxos) + ",\"entries\":[";
+    const std::size_t limit = std::min<std::size_t>(static_cast<std::size_t>(count), balances.size());
+    for (std::size_t i = 0; i < limit; ++i) {
+        if (i != 0) json += ',';
+        const std::string address = CommitmentAddress(balances[i].commitment, network);
+        json += "{\"rank\":" + std::to_string(i + 1) +
+            ",\"address\":" + (address.empty() ? std::string("null") : "\"" + address + "\"") +
+            ",\"balance\":" + std::to_string(balances[i].balance) +
+            ",\"utxocount\":" + std::to_string(balances[i].utxo_count) + "}";
+    }
+    return JsonOk(json + "]}");
+}
+
+std::string RPCServer::ListCargo(const std::string& request)
+{
+    std::uint64_t start_height = 0;
+    if (BuilderHasKey(request, "startheight") && !ExtractUnsigned(request, "startheight", start_height)) {
+        return JsonError("invalid-startheight");
+    }
+    std::uint64_t max_blocks = 16;
+    if (BuilderHasKey(request, "maxblocks") && !ExtractUnsigned(request, "maxblocks", max_blocks)) {
+        return JsonError("invalid-maxblocks");
+    }
+    if (max_blocks == 0 || max_blocks > 64) return JsonError("invalid-maxblocks");
+    bool include_hex = false;
+    if (BuilderHasKey(request, "includehex") && !ExtractBool(request, "includehex", include_hex)) {
+        return JsonError("invalid-includehex");
+    }
+    Bytes filter;
+    bool have_filter = false;
+    if (BuilderHasKey(request, "address")) {
+        std::string address;
+        Hash256 commitment{};
+        if (!ExtractString(request, "address", address) ||
+            !DecodeAddress(address, chain_.Params().network, commitment)) {
+            return JsonError("invalid-address");
+        }
+        filter.assign(commitment.begin(), commitment.end());
+        have_filter = true;
+    }
+
+    struct Snapshot { BlockHash hash; std::uint64_t height; Bytes serialized; };
+    std::vector<Snapshot> blocks;
+    std::uint64_t tip_height = 0;
+    BlockHash tip_hash{};
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        tip_height = chain_.Height();
+        tip_hash = chain_.Tip();
+        if (start_height <= tip_height) {
+            const std::uint64_t end = std::min<std::uint64_t>(
+                tip_height, start_height + max_blocks - 1 > tip_height ? tip_height
+                                                                        : start_height + max_blocks - 1);
+            for (std::uint64_t h = start_height; h <= end; ++h) {
+                BlockHash hash; Bytes serialized;
+                if (!chain_.GetActiveBlockHash(h, hash) || !db_.GetBlock(hash, serialized)) {
+                    return JsonError("active-block-unavailable");
+                }
+                blocks.push_back({hash, h, std::move(serialized)});
+            }
+        }
+    }
+
+    std::string json = "{\"tipheight\":" + std::to_string(tip_height) +
+        ",\"tiphash\":\"" + HashToString(tip_hash) + "\",\"nextheight\":" +
+        std::to_string(blocks.empty() ? tip_height + 1 : blocks.back().height + 1) +
+        ",\"cargos\":[";
+    std::size_t returned = 0;
+    for (const auto& snapshot : blocks) {
+        Block block;
+        if (!DeserializeBlock(snapshot.serialized, block)) return JsonError("active-block-unavailable");
+        for (std::size_t index = 0; index < block.transactions.size(); ++index) {
+            const Transaction& tx = block.transactions[index];
+            if (!HasCargoPayload(tx)) continue;
+            if (have_filter) {
+                bool match = false;
+                for (const auto& out : tx.outputs) match = match || out.script == filter;
+                /* "spent from": the spending transaction is authorised by the
+                   owner's key, so its owner commitment identifies the sender. */
+                if (!match && !tx.public_key.empty()) {
+                    const Hash256 owner = OwnerCommitment(tx.public_key);
+                    match = Bytes(owner.begin(), owner.end()) == filter;
+                }
+                if (!match) continue;
+            }
+            std::string from = "null";
+            if (!tx.public_key.empty()) {
+                from = "\"" + AddressFromPublicKey(chain_.Params().network, tx.public_key) + "\"";
+            }
+            std::string to = "[";
+            for (std::size_t o = 0; o < tx.outputs.size(); ++o) {
+                if (o != 0) to += ',';
+                const std::string a = CommitmentAddress(tx.outputs[o].script, chain_.Params().network);
+                to += a.empty() ? std::string("null") : "\"" + a + "\"";
+            }
+            to += "]";
+            std::string entry = "{\"txid\":\"" + HashToString(TransactionId(tx)) +
+                "\",\"blockhash\":\"" + HashToString(snapshot.hash) +
+                "\",\"height\":" + std::to_string(snapshot.height) +
+                ",\"index\":" + std::to_string(index) +
+                ",\"size\":" + std::to_string(SerializeTransaction(tx).size()) +
+                ",\"fee\":" + std::to_string(tx.fee) +
+                ",\"from\":" + from + ",\"to\":" + to +
+                ",\"cargo\":" + CargoJson(tx);
+            if (include_hex) {
+                entry += ",\"hex\":\"" + BytesToHex(SerializeTransaction(tx)) + "\"";
+            }
+            entry += "}";
+            if (json.size() + entry.size() + 2 > 2 * 1024 * 1024) return JsonError("cargo-result-too-large");
+            if (returned++ != 0) json += ',';
+            json += entry;
+        }
+    }
+    return JsonOk(json + "]}");
 }
 
 } // namespace q512

@@ -1191,6 +1191,57 @@ bool ChainState::GetOwnedUtxos(
     return true;
 }
 
+bool ChainState::GetAddressBalance(
+    const Bytes& ownership_commitment,
+    std::uint64_t& balance,
+    std::size_t& utxo_count,
+    std::size_t list_maximum,
+    std::vector<OwnedUtxo>& outputs) const
+{
+    balance = 0;
+    utxo_count = 0;
+    outputs.clear();
+    if (ownership_commitment.size() != LEGACY_OWNER_COMMITMENT_SIZE || !initialized_) {
+        return false;
+    }
+    const std::uint64_t spending_height = Height() + 1;
+    for (const auto& [outpoint, entry] : active_utxos_) {
+        if (entry.output.script != ownership_commitment) continue;
+        balance += entry.output.value;
+        ++utxo_count;
+        if (outputs.size() < list_maximum) {
+            OwnedUtxo owned;
+            owned.outpoint = outpoint;
+            owned.entry = entry;
+            owned.spendable = !entry.coinbase ||
+                (spending_height >= entry.originating_height &&
+                 spending_height - entry.originating_height >= COINBASE_MATURITY);
+            outputs.push_back(std::move(owned));
+        }
+    }
+    return true;
+}
+
+void ChainState::GetAddressBalances(std::vector<AddressBalance>& balances) const
+{
+    std::map<Bytes, AddressBalance> grouped;
+    for (const auto& [outpoint, entry] : active_utxos_) {
+        (void)outpoint;
+        /* Only standard 32-byte owner commitments are addresses. */
+        if (entry.output.script.size() != LEGACY_OWNER_COMMITMENT_SIZE) continue;
+        auto& slot = grouped[entry.output.script];
+        if (slot.commitment.empty()) slot.commitment = entry.output.script;
+        slot.balance += entry.output.value;
+        ++slot.utxo_count;
+    }
+    balances.clear();
+    balances.reserve(grouped.size());
+    for (auto& [unused, value] : grouped) {
+        (void)unused;
+        balances.push_back(std::move(value));
+    }
+}
+
 bool ChainState::GetUndoData(const BlockHash& hash, Bytes& serialized) const
 {
     const BlockIndex* index = FindIndex(hash);

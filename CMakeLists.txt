@@ -242,6 +242,10 @@ if(Q512_BUILD_TEST_SUITE)
     target_link_libraries(q512_outbound_discovery_tests PRIVATE q512_core)
     add_test(NAME q512_outbound_discovery_tests COMMAND q512_outbound_discovery_tests)
 
+    add_executable(q512_builder_rpc_tests tests/unit/builder_rpc_tests.cpp)
+    target_link_libraries(q512_builder_rpc_tests PRIVATE q512_core)
+    add_test(NAME q512_builder_rpc_tests COMMAND q512_builder_rpc_tests)
+
     add_executable(q512_probe_back_tests tests/unit/probe_back_tests.cpp)
     target_link_libraries(q512_probe_back_tests PRIVATE q512_core)
     add_test(NAME q512_probe_back_tests COMMAND q512_probe_back_tests)

@@ -185,6 +185,22 @@ public:
     bool GetUndoData(const BlockHash& hash, Bytes& serialized) const;
 
     std::size_t ActiveUtxoCount() const noexcept;
+
+    /* v1.0.3 builder RPC: read-only views over the in-memory active UTXO set.
+       Caller holds the external chain lock. */
+    struct AddressBalance
+    {
+        Bytes commitment;          /* output script (owner commitment) */
+        std::uint64_t balance{0};
+        std::size_t utxo_count{0};
+    };
+    bool GetAddressBalance(
+        const Bytes& ownership_commitment,
+        std::uint64_t& balance,
+        std::size_t& utxo_count,
+        std::size_t list_maximum,
+        std::vector<OwnedUtxo>& outputs) const;
+    void GetAddressBalances(std::vector<AddressBalance>& balances) const;
     std::size_t UndoEntryCount() const noexcept;
     std::size_t BlockIndexCount() const noexcept;
 
