@@ -416,6 +416,9 @@ private:
     std::atomic<std::int64_t> last_header_progress_log_ms_{0};
     std::atomic<std::int64_t> last_block_progress_log_ms_{0};
     void NoteVerifiedHeaderHeight(std::uint64_t height);
+    /* v1.0.3 (1b): patience / eviction accounting for peers behind us. */
+    void NoteBehindRequester(const std::shared_ptr<Peer>& peer);
+    bool PeerIsBehindUs(const std::shared_ptr<Peer>& peer) const;
     void BeginHeaderPhase();
     void LogBlockProgress(std::uint64_t local_height);
     std::mutex& chain_mutex_;

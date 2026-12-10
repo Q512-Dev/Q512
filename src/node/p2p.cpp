@@ -2084,6 +2084,7 @@ bool P2PServer::HandleMessage(
             return false;
         }
         NoteLocatorHeight(peer, request);
+        NoteBehindRequester(peer);
         return SendHeaders(peer, request);
     }
 
@@ -3158,6 +3159,35 @@ void P2PServer::NoteLocatorHeight(
     if (best > peer->locator_height.load()) peer->locator_height = best;
 }
 
+void P2PServer::NoteBehindRequester(const std::shared_ptr<Peer>& peer)
+{
+    /* Eviction accounting: a peer that asks us for headers/blocks past a point
+       more than one block below our tip is still syncing from us, so its
+       request refreshes the "still syncing" grace. A synced peer's 30 s tip
+       poll does not (locator at our tip). */
+    std::uint64_t local_height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        local_height = chain_.Height();
+    }
+    if (peer->locator_height.load() + 1 < local_height) {
+        peer->last_request_ms = SteadyMilliseconds();
+    }
+}
+
+bool P2PServer::PeerIsBehindUs(const std::shared_ptr<Peer>& peer) const
+{
+    std::uint64_t local_height = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        local_height = chain_.Height();
+    }
+    const std::uint64_t known = std::max<std::uint64_t>(
+        peer->locator_height.load(),
+        peer->hello_received ? peer->claimed_height.load() : 0);
+    return known + 1 < local_height;
+}
+
 void P2PServer::NotePeerHeight(
     const std::shared_ptr<Peer>& peer,
     const BlockHash& hash)
@@ -3209,12 +3239,17 @@ bool P2PServer::PeerHousekeeping(
        downloads may legitimately take longer on a slow link. */
     const bool only_headers = peer->headers_requested &&
         !peer->inventory_requested && peer->expected_blocks.empty();
-    const std::int64_t stall_limit = only_headers
+    std::int64_t stall_limit = only_headers
         ? std::min<std::int64_t>(
               transport_limits_.request_stall_timeout_milliseconds,
               std::max<std::int64_t>(
                   1000, transport_limits_.tip_poll_interval_milliseconds * 2 / 3))
         : transport_limits_.request_stall_timeout_milliseconds;
+    if (only_headers && PeerIsBehindUs(peer)) {
+        /* A peer that is still catching up (more than one block behind us) may
+           be busy verifying; give it the full request timeout. */
+        stall_limit = transport_limits_.request_stall_timeout_milliseconds;
+    }
 
     if (outstanding &&
         since(peer->request_started) > stall_limit) {
