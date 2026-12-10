@@ -16,6 +16,7 @@
 #include "node/db.hpp"
 #include "node/endpoint.hpp"
 #include "node/sync.hpp"
+#include "node/header_cache.hpp"
 
 namespace q512 {
 
@@ -146,6 +147,20 @@ struct P2PPeerInfo
     std::uint64_t claimed_height{0};    /* from the peer's hello */
     std::uint64_t verified_height{0};   /* from PoW-checked headers/blocks */
     std::int64_t last_receive_seconds{0};
+    /* v1.0.3 sync progress (additive): "headers", "blocks", "synced", "idle". */
+    std::string sync_stage{};
+    std::uint64_t headers_verified{0};   /* highest header height this peer verified */
+};
+
+/* v1.0.3 node-wide sync progress (additive RPC fields). */
+struct P2PSyncProgress
+{
+    std::string stage{"idle"};           /* "headers", "blocks", "synced", "idle" */
+    std::uint64_t headers_verified{0};   /* highest PoW-verified header height seen */
+    std::uint64_t headers_total{0};      /* best known target height (peers, checkpoints) */
+    bool estimated{false};               /* headers_total came from a checkpoint/time estimate */
+    std::uint64_t local_height{0};
+    std::uint64_t header_pow_checks{0};  /* RandomX checks run for headers since start */
 };
 
 class P2PServer
@@ -243,6 +258,10 @@ public:
     {
         return transport_limits_;
     }
+
+    /* v1.0.3 sync progress (read-only). */
+    P2PSyncProgress GetSyncProgress();
+    std::uint64_t GetHeaderPowCheckCount() const { return verified_headers_.PowChecks(); }
 
 private:
     struct Peer;
@@ -379,6 +398,17 @@ private:
 
     NodeDB& db_;
     ChainState& chain_;
+
+    /* v1.0.3: node-wide cache of headers that passed proof of work. */
+    VerifiedHeaderCache verified_headers_{};
+    std::atomic<std::uint64_t> headers_verified_height_{0};
+    std::atomic<std::uint64_t> header_phase_base_{0};
+    std::atomic<bool> header_phase_active_{false};
+    std::atomic<std::int64_t> last_header_progress_log_ms_{0};
+    std::atomic<std::int64_t> last_block_progress_log_ms_{0};
+    void NoteVerifiedHeaderHeight(std::uint64_t height);
+    void BeginHeaderPhase();
+    void LogBlockProgress(std::uint64_t local_height);
     std::mutex& chain_mutex_;
     BlockHandler handler_;
     Mempool* mempool_{nullptr};

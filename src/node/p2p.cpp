@@ -495,6 +495,10 @@ struct P2PServer::Peer
     std::atomic<std::int64_t> confirmed_ms{0};   /* last "nothing past your tip" */
     BlockHash last_header_hash{};                 /* end of the last headers page */
     std::uint64_t last_header_height{0};
+    /* v1.0.3 progress reporting (written by the peer thread, read by RPC). */
+    std::atomic<bool> sync_headers{false};
+    std::atomic<bool> sync_blocks{false};
+    std::atomic<std::uint64_t> last_header_height_atomic{0};
 };
 
 namespace {
@@ -1733,6 +1737,7 @@ bool P2PServer::RequestNextBlockBatch(
         }
 
         peer->expected_blocks = requested;
+        peer->sync_blocks = true;
         peer->request_started = std::chrono::steady_clock::now();
 
         if (!SendMessage(
@@ -1768,8 +1773,8 @@ bool P2PServer::RequestNextBlockBatch(
     peer->pending_inventory_offset = 0;
     peer->pending_inventory_has_more = false;
     peer->pending_inventory_made_progress = false;
-
     if (!has_more) {
+        peer->sync_blocks = false;
         UpdateNoProgressCounter(
             true,
             peer->no_progress_rounds);
@@ -2118,10 +2123,27 @@ bool P2PServer::HandleMessage(
             if (i > 0 && header.previous_block != HashOfHeader(headers[i - 1])) {
                 return false;
             }
-            if (!CheckProofOfWork(header)) {
+            /* Node-wide cache: a header that already passed the RandomX check
+               (from any peer, including before a disconnect) is not hashed
+               again. Same accept/reject result as calling CheckProofOfWork. */
+            const BlockHash header_hash = HashOfHeader(header);
+            bool pow_known = false;
+            if (base_known) {
+                /* A header that is exactly a checkpoint block, or a block we
+                   already validated and stored, has valid proof of work. */
+                std::lock_guard<std::mutex> lock(chain_mutex_);
+                const std::uint64_t height = base_height + i + 1;
+                const Checkpoint* point = chain_.Checkpoints().At(height);
+                pow_known = (point != nullptr && point->hash == header_hash) ||
+                            chain_.HasBlock(header_hash);
+            }
+            if (pow_known) {
+                verified_headers_.Remember(header_hash);
+            }
+            else if (!verified_headers_.Check(header_hash, header, &CheckProofOfWork)) {
                 return false;
             }
-            new_hashes.push_back(HashOfHeader(header));
+            new_hashes.push_back(header_hash);
         }
         if (headers.empty() && !has_more) {
             /* The peer has nothing past our locator: it is at or below our
@@ -2132,12 +2154,16 @@ bool P2PServer::HandleMessage(
             }
             peer->height_verified = true;
             peer->confirmed_ms = SteadyMilliseconds();
+            peer->sync_headers = false;
         }
         else if (base_known) {
+            peer->sync_headers = true;
             /* Every header passed PoW and links to a block we know. */
             const std::uint64_t tip_height = base_height + headers.size();
+            NoteVerifiedHeaderHeight(tip_height);
             peer->last_header_hash = new_hashes.back();
             peer->last_header_height = tip_height;
+            peer->last_header_height_atomic = tip_height;
             if (!peer->height_verified ||
                 tip_height > peer->verified_height.load()) {
                 peer->verified_height = tip_height;
@@ -2150,6 +2176,7 @@ bool P2PServer::HandleMessage(
             return RequestHeaders(peer, new_hashes.back());
         }
         peer->headers_complete = true;
+        if (!has_more) peer->sync_headers = false;
         if (peer->expected_blocks.empty()) {
             RequestNextBlockBatch(peer);
         }
@@ -2400,6 +2427,7 @@ bool P2PServer::HandleMessage(
 
             BlockProcessingResult result;
             bool became_tip = false;
+            std::uint64_t progress_height = 0;
 
             {
                 std::lock_guard<std::mutex> lock(
@@ -2411,10 +2439,12 @@ bool P2PServer::HandleMessage(
 
                 result = handler_(blocks[i]);
                 became_tip = chain_.Tip() == BlockHashOf(blocks[i]);
+                progress_height = chain_.Height();
             }
 
             if (result ==
                 BlockProcessingResult::Accepted) {
+                LogBlockProgress(progress_height);
                 peer->last_block_ms = SteadyMilliseconds();
                 peer->pending_inventory_made_progress = true;
                 peer->request_started = std::chrono::steady_clock::now();
@@ -2486,6 +2516,7 @@ bool P2PServer::HandleMessage(
 
         BlockProcessingResult result;
         bool became_tip = false;
+        std::uint64_t progress_height = 0;
 
         {
             std::lock_guard<std::mutex> lock(
@@ -2497,6 +2528,7 @@ bool P2PServer::HandleMessage(
 
             result = handler_(block);
             became_tip = chain_.Tip() == BlockHashOf(block);
+            progress_height = chain_.Height();
         }
 
         if (result ==
@@ -2508,6 +2540,7 @@ bool P2PServer::HandleMessage(
 
         if (result ==
             BlockProcessingResult::Accepted) {
+            LogBlockProgress(progress_height);
             peer->last_block_ms = SteadyMilliseconds();
             if (became_tip) {
                 BroadcastBlockExcept(
@@ -2933,6 +2966,9 @@ bool P2PServer::RequestHeaders(
         return false;
     }
     peer->headers_requested = true;
+    if (start_after == BlockHash{}) {
+        BeginHeaderPhase();
+    }
     peer->request_started = std::chrono::steady_clock::now();
     peer->last_poll = peer->request_started;
     if (!SendMessage(peer, "getheaders", payload)) {
@@ -3213,6 +3249,9 @@ std::vector<P2PPeerInfo> P2PServer::GetPeerInfo() const
         info.claimed_height = peer->claimed_height;
         info.verified_height = peer->height_verified ? peer->verified_height.load() : 0;
         info.last_receive_seconds = (now_ms - peer->last_receive_ms.load()) / 1000;
+        info.headers_verified = peer->last_header_height_atomic.load();
+        info.sync_stage = peer->sync_blocks.load() ? "blocks"
+            : peer->sync_headers.load() ? "headers" : "idle";
         result.push_back(std::move(info));
     }
     return result;
@@ -3452,6 +3491,123 @@ std::size_t P2PServer::MaintainConnections()
         }
     }
     return made;
+}
+
+
+namespace {
+
+constexpr std::int64_t SYNC_PROGRESS_LOG_INTERVAL_MS = 10'000;
+
+/* Best height we can compare progress against: the best PoW-verified peer
+   height, or, when no peer height is known yet, an estimate from the last
+   built-in checkpoint (its height plus the blocks expected since its time
+   at the target spacing). Returns 0 when nothing is known. */
+std::uint64_t ProgressTargetHeight(
+    const ChainState& chain,
+    const P2PSyncStatus& sync,
+    bool& estimated)
+{
+    estimated = false;
+    std::uint64_t target = sync.have_peer_height ? sync.best_peer_height : 0;
+    if (target > sync.local_height) return target;
+    const Checkpoint* last = chain.Checkpoints().Last();
+    if (last != nullptr && last->height > sync.local_height && last->timestamp != 0) {
+        const auto now = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count());
+        const std::uint64_t spacing =
+            std::max<std::uint64_t>(1, chain.Params().target_spacing);
+        if (now > last->timestamp) {
+            const std::uint64_t guess = last->height + (now - last->timestamp) / spacing;
+            if (guess > target) {
+                target = guess;
+                estimated = true;
+            }
+        }
+    }
+    return target;
+}
+
+} // namespace
+
+void P2PServer::NoteVerifiedHeaderHeight(std::uint64_t height)
+{
+    std::uint64_t previous = headers_verified_height_.load();
+    while (height > previous &&
+           !headers_verified_height_.compare_exchange_weak(previous, height)) {
+    }
+    if (height <= previous) return;
+
+    const std::int64_t now_ms = SteadyMilliseconds();
+    std::int64_t last = last_header_progress_log_ms_.load();
+    if (now_ms - last < SYNC_PROGRESS_LOG_INTERVAL_MS) return;
+    if (!last_header_progress_log_ms_.compare_exchange_strong(last, now_ms)) return;
+
+    const P2PSyncProgress progress = GetSyncProgress();
+    if (progress.headers_total <= progress.local_height) return;
+    std::cout << "sync: headers " << progress.headers_verified << " verified of "
+              << progress.headers_total << (progress.estimated ? " (estimated)" : "")
+              << '\n';
+}
+
+void P2PServer::LogBlockProgress(std::uint64_t local_height)
+{
+    const std::int64_t now_ms = SteadyMilliseconds();
+    std::int64_t last = last_block_progress_log_ms_.load();
+    if (now_ms - last < SYNC_PROGRESS_LOG_INTERVAL_MS) return;
+    if (!last_block_progress_log_ms_.compare_exchange_strong(last, now_ms)) return;
+
+    const P2PSyncProgress progress = GetSyncProgress();
+    const std::uint64_t total = std::max(progress.headers_total, progress.headers_verified);
+    if (total <= local_height) return;
+    std::cout << "sync: block " << local_height << " of " << total
+              << (progress.estimated && progress.headers_total > progress.headers_verified
+                      ? " (estimated)" : "")
+              << '\n';
+}
+
+void P2PServer::BeginHeaderPhase()
+{
+    std::uint64_t local = 0;
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        local = chain_.Height();
+    }
+    header_phase_base_ = local;
+    header_phase_active_ = true;
+}
+
+P2PSyncProgress P2PServer::GetSyncProgress()
+{
+    P2PSyncProgress progress;
+    const P2PSyncStatus sync = GetSyncStatus();
+    progress.local_height = sync.local_height;
+    progress.headers_verified = headers_verified_height_.load();
+    progress.header_pow_checks = verified_headers_.PowChecks();
+    {
+        std::lock_guard<std::mutex> lock(chain_mutex_);
+        progress.headers_total =
+            ProgressTargetHeight(chain_, sync, progress.estimated);
+    }
+    progress.headers_verified = std::max(progress.headers_verified, progress.local_height);
+    progress.headers_total = std::max(progress.headers_total, progress.headers_verified);
+
+    const bool header_phase =
+        header_phase_active_.load() && progress.local_height <= header_phase_base_.load();
+    if (sync.synced) {
+        progress.stage = "synced";
+    }
+    else if (header_phase && sync.peers > 0) {
+        progress.stage = "headers";
+    }
+    else if (progress.local_height < progress.headers_total ||
+             progress.headers_verified > progress.local_height) {
+        progress.stage = "blocks";
+    }
+    else {
+        progress.stage = "idle";
+    }
+    return progress;
 }
 
 } // namespace q512

@@ -1232,6 +1232,17 @@ std::string SyncStatusJson(const P2PSyncStatus& sync)
 
 } // namespace
 
+/* v1.0.3 additive fields; existing fields are untouched. */
+static std::string SyncProgressJson(const P2PSyncProgress& progress)
+{
+    return
+        ",\"syncstage\":\"" + EscapeJson(progress.stage) + "\"" +
+        ",\"headersverified\":" + std::to_string(progress.headers_verified) +
+        ",\"headerstotal\":" + std::to_string(progress.headers_total) +
+        ",\"headerstotalestimated\":" + std::string(progress.estimated ? "true" : "false") +
+        ",\"headerpowchecks\":" + std::to_string(progress.header_pow_checks);
+}
+
 std::string RPCServer::GetBlockchainInfo()
 {
     // Read the peer count before taking the chain lock so the RPC never
@@ -1239,6 +1250,8 @@ std::string RPCServer::GetBlockchainInfo()
     const std::size_t connections =
         p2p_.GetPeerAddresses().size();
     const P2PSyncStatus sync = p2p_.GetSyncStatus();
+    /* Takes chain_mutex_ itself, so it must run before we lock it. */
+    const std::string progress_json = SyncProgressJson(p2p_.GetSyncProgress());
 
     std::lock_guard<std::mutex> lock(
         chain_mutex_);
@@ -1277,6 +1290,7 @@ std::string RPCServer::GetBlockchainInfo()
         EscapeJson(upnp_ ? upnp_->Status() : std::string("off")) + "\"" +
         ",\"version\":\"" + EscapeJson(kVersion) + "\"" +
         ",\"commit\":\"" + EscapeJson(kGitCommit) + "\"" +
+        progress_json +
         "}");
 }
 
@@ -1427,6 +1441,8 @@ std::string RPCServer::GetPeerInfo()
             ",\"startheight\":" + std::to_string(peers[i].claimed_height) +
             ",\"height\":" + std::to_string(peers[i].verified_height) +
             ",\"lastrecv\":" + std::to_string(peers[i].last_receive_seconds) +
+            ",\"syncstage\":\"" + EscapeJson(peers[i].sync_stage) + "\"" +
+            ",\"headersverified\":" + std::to_string(peers[i].headers_verified) +
             "}";
     }
 
