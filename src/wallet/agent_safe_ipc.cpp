@@ -10,14 +10,19 @@
 #include <climits>
 #include <cerrno>
 #include <cstring>
+#ifdef _WIN32
+#include "wallet/agent_safe_win.hpp"
+#else
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 namespace q512 { namespace {
-#ifdef __APPLE__
+#ifdef _WIN32
+#elif defined(__APPLE__)
 bool ConfigureNoSigPipe(int fd){const int enabled=1;return setsockopt(fd,SOL_SOCKET,SO_NOSIGPIPE,&enabled,sizeof(enabled))==0;}
 constexpr int Q512_MSG_NOSIGNAL=0;
 #else
@@ -93,9 +98,52 @@ std::string Err(const std::string&id,const char*c,const char*m){return Reply(id,
 bool Exact(const J&j,std::initializer_list<const char*> names){if(j.t!=J::Object)return false; if(j.o.size()!=names.size())return false;for(auto n:names)if(!F(j,n))return false;return true;}
 const char* State(ProposalStatus s){static constexpr const char* n[]={"prepared","authorized","submitting","submitted","submission_uncertain","cancelled","expired"};return n[(int)s];}
 using Deadline=std::chrono::steady_clock::time_point;
+#ifndef _WIN32
 bool WaitFor(int fd,short events,const Deadline&deadline){while(true){const auto now=std::chrono::steady_clock::now();if(now>=deadline)return false;const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now);const int timeout=static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(1,remaining.count()),INT_MAX));pollfd descriptor{};descriptor.fd=fd;descriptor.events=events;const int result=poll(&descriptor,1,timeout);if(result<0&&errno==EINTR)continue;if(result<=0)return false;return (descriptor.revents&(events|POLLERR|POLLHUP|POLLNVAL))!=0;}}
 bool ReadExact(int fd,char*data,std::size_t size,const Deadline&deadline){while(size){if(!WaitFor(fd,POLLIN,deadline))return false;const ssize_t count=recv(fd,data,size,MSG_DONTWAIT);if(count<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;if(count<=0)return false;data+=count;size-=static_cast<std::size_t>(count);}return true;}
 bool WriteExact(int fd,const char*data,std::size_t size,const Deadline&deadline){if(!ConfigureNoSigPipe(fd))return false;while(size){if(!WaitFor(fd,POLLOUT,deadline))return false;const ssize_t count=send(fd,data,size,Q512_MSG_NOSIGNAL|MSG_DONTWAIT);if(count<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;if(count<=0)return false;data+=count;size-=static_cast<std::size_t>(count);}return true;}
+#else
+/* Overlapped pipe I/O bounded by a deadline; the stop event aborts waits. */
+bool WaitIo(HANDLE pipe,OVERLAPPED&ov,HANDLE stop,const Deadline&deadline,DWORD&transferred){
+    for(;;){
+        const auto now=std::chrono::steady_clock::now();
+        DWORD timeout=0;
+        if(now<deadline)timeout=static_cast<DWORD>(std::min<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1,0x7ffffffe));
+        HANDLE events[2]={ov.hEvent,stop};
+        const DWORD r=WaitForMultipleObjects(stop?2:1,events,FALSE,timeout);
+        if(r==WAIT_OBJECT_0)return GetOverlappedResult(pipe,&ov,&transferred,FALSE)!=0;
+        CancelIoEx(pipe,&ov);
+        GetOverlappedResult(pipe,&ov,&transferred,TRUE);
+        return false;
+    }
+}
+bool PipeTransfer(HANDLE pipe,HANDLE stop,char*data,std::size_t size,bool write,const Deadline&deadline){
+    HANDLE event=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!event)return false;
+    bool ok=true;
+    while(ok&&size){
+        OVERLAPPED ov{};ov.hEvent=event;ResetEvent(event);
+        const DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(size,65536));
+        DWORD n=0;
+        const BOOL started=write?WriteFile(pipe,data,chunk,&n,&ov):ReadFile(pipe,data,chunk,&n,&ov);
+        if(!started){if(GetLastError()!=ERROR_IO_PENDING){ok=false;break;}if(!WaitIo(pipe,ov,stop,deadline,n)){ok=false;break;}}
+        else if(!GetOverlappedResult(pipe,&ov,&n,FALSE)){ok=false;break;}
+        if(n==0){ok=false;break;}
+        data+=n;size-=n;
+    }
+    CloseHandle(event);return ok;
+}
+/* Identify the connected client by impersonating it just long enough to read
+   its token user SID. Anonymous-level clients have no token and are refused. */
+bool PipeClientIsCurrentUser(HANDLE pipe){
+    if(!ImpersonateNamedPipeClient(pipe))return false;
+    HANDLE token=nullptr;
+    const BOOL opened=OpenThreadToken(GetCurrentThread(),TOKEN_QUERY,TRUE,&token);
+    if(!RevertToSelf())std::abort();  /* never keep running as the client */
+    if(!opened)return false;
+    const bool same=agent_win::TokenIsCurrentUser(token);
+    CloseHandle(token);return same;
+}
+#endif
 bool RequiredCapability(
     const std::string& method,
     WalletCapability& capability)
@@ -141,10 +189,56 @@ bool RequiredCapability(
 AgentSafeIpcServer::AgentSafeIpcServer(AgentSafeWalletAdapter&a,Network n,const ChainParams&p,OutputProvider o,Submitter s,Rotator rotate,AgentSafeIpcTransportLimits limits):adapter_(a),network_(n),params_(p),outputs_(std::move(o)),submitter_(std::move(s)),rotator_(std::move(rotate)),transport_limits_(limits){}
 AgentSafeIpcServer::~AgentSafeIpcServer(){Stop();}
 bool AgentSafeIpcServer::PeerAllowedForTest(std::uint32_t peer,std::uint32_t self){return peer==self;}
+bool AgentSafeIpcServer::ValidEndpoint(const std::string&endpoint){
+#ifdef _WIN32
+    static const std::string prefix="\\\\.\\pipe\\";
+    if(endpoint.size()<=prefix.size()||endpoint.size()>200||endpoint.compare(0,prefix.size(),prefix)!=0)return false;
+    for(std::size_t i=prefix.size();i<endpoint.size();++i){const char c=endpoint[i];if(!(std::isalnum(static_cast<unsigned char>(c))||c=='-'||c=='_'||c=='.'))return false;}
+    return true;
+#else
+    return !endpoint.empty()&&endpoint.find('\0')==std::string::npos&&endpoint.size()<sizeof(sockaddr_un::sun_path);
+#endif
+}
 bool AgentSafeIpcServer::Frame(const std::string&payload,std::string&out){if(payload.empty()||payload.size()>MAX_RESPONSE)return false;out.resize(4);const auto n=(std::uint32_t)payload.size();out[0]=n>>24;out[1]=n>>16;out[2]=n>>8;out[3]=n;out+=payload;return true;}
 bool AgentSafeIpcServer::Unframe(const std::string&in,std::string&out){if(in.size()<4)return false;const std::uint32_t n=((unsigned char)in[0]<<24)|((unsigned char)in[1]<<16)|((unsigned char)in[2]<<8)|(unsigned char)in[3];if(!n||n>MAX_REQUEST||in.size()!=4+n)return false;out.assign(in.data()+4,n);return true;}
+#ifndef _WIN32
 bool AgentSafeIpcServer::Start(const std::string&path,std::string&error){if(path.empty()||path.size()>=sizeof(sockaddr_un::sun_path)){error="unsafe socket path";return false;}const auto slash=path.find_last_of('/');std::string parent=slash==std::string::npos?".":(slash==0?"/":path.substr(0,slash));struct stat ds{};if(lstat(parent.c_str(),&ds)||!S_ISDIR(ds.st_mode)||ds.st_uid!=geteuid()||(ds.st_mode&S_IWOTH)){error="unsafe socket parent";return false;}struct stat st{};if(lstat(path.c_str(),&st)==0){if(!S_ISSOCK(st.st_mode)||st.st_uid!=geteuid()){error="unsafe existing socket path";return false;}if(unlink(path.c_str())){error="stale socket removal failed";return false;}}else if(errno!=ENOENT){error="socket path check failed";return false;}const int listener=socket(AF_UNIX,SOCK_STREAM,0);if(listener<0){error="socket failed";return false;}sockaddr_un a{};a.sun_family=AF_UNIX;std::strncpy(a.sun_path,path.c_str(),sizeof(a.sun_path)-1);if(bind(listener,(sockaddr*)&a,sizeof(a))||chmod(path.c_str(),0600)||listen(listener,8)){close(listener);struct stat failed{};if(lstat(path.c_str(),&failed)==0&&S_ISSOCK(failed.st_mode)&&failed.st_uid==geteuid())unlink(path.c_str());error="socket bind failed";return false;}{std::lock_guard lock(transport_mutex_);listen_fd_=listener;active_client_fd_=-1;stopping_=false;path_=path;}return true;}
 void AgentSafeIpcServer::Stop(){std::string path;{std::lock_guard lock(transport_mutex_);stopping_=true;if(listen_fd_>=0){shutdown(listen_fd_,SHUT_RDWR);close(listen_fd_);listen_fd_=-1;}if(active_client_fd_>=0)shutdown(active_client_fd_,SHUT_RDWR);path.swap(path_);}if(!path.empty()){struct stat s{};if(lstat(path.c_str(),&s)==0&&S_ISSOCK(s.st_mode)&&s.st_uid==geteuid())unlink(path.c_str());}}
+#else
+bool AgentSafeIpcServer::Start(const std::string&path,std::string&error){
+    if(!ValidEndpoint(path)){error="unsafe pipe name";return false;}
+    const std::wstring name=agent_win::Wide(path);
+    agent_win::OwnerOnlySecurity security;
+    if(name.empty()||!security.Ok()){error="pipe security setup failed";return false;}
+    std::lock_guard lock(transport_mutex_);
+    if(pipe_){error="server already started";return false;}
+    /* FILE_FLAG_FIRST_PIPE_INSTANCE: fail if anyone already owns this name
+       (the Unix equivalent of refusing an unsafe existing socket path). */
+    HANDLE pipe=CreateNamedPipeW(name.c_str(),PIPE_ACCESS_DUPLEX|FILE_FLAG_FIRST_PIPE_INSTANCE|FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,
+        static_cast<DWORD>(std::max(65536,transport_limits_.response_socket_buffer_bytes)),65536,0,security.Attributes());
+    if(pipe==INVALID_HANDLE_VALUE){error=GetLastError()==ERROR_ACCESS_DENIED?"pipe name already in use":"pipe create failed";return false;}
+    if(!agent_win::HandleIsPrivate(pipe,SE_KERNEL_OBJECT)){CloseHandle(pipe);error="pipe security check failed";return false;}
+    HANDLE stop=CreateEventW(nullptr,TRUE,FALSE,nullptr),connect=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    if(!stop||!connect){if(stop)CloseHandle(stop);if(connect)CloseHandle(connect);CloseHandle(pipe);error="event create failed";return false;}
+    pipe_=pipe;stop_event_=stop;connect_event_=connect;
+    connect_overlapped_=std::shared_ptr<void>(new OVERLAPPED{},[](void*p){delete static_cast<OVERLAPPED*>(p);});
+    connect_pending_=false;active_client_fd_=-1;stopping_=false;path_=path;listen_fd_=0;
+    return true;
+}
+void AgentSafeIpcServer::Stop(){
+    std::lock_guard lock(transport_mutex_);
+    stopping_=true;
+    if(stop_event_)SetEvent(static_cast<HANDLE>(stop_event_));
+    if(pipe_&&!serving_){
+        if(connect_pending_){CancelIoEx(static_cast<HANDLE>(pipe_),static_cast<OVERLAPPED*>(connect_overlapped_.get()));DWORD n=0;GetOverlappedResult(static_cast<HANDLE>(pipe_),static_cast<OVERLAPPED*>(connect_overlapped_.get()),&n,TRUE);connect_pending_=false;}
+        CloseHandle(static_cast<HANDLE>(pipe_));pipe_=nullptr;
+        CloseHandle(static_cast<HANDLE>(stop_event_));stop_event_=nullptr;
+        CloseHandle(static_cast<HANDLE>(connect_event_));connect_event_=nullptr;
+        connect_overlapped_.reset();listen_fd_=-1;path_.clear();
+    }
+}
+#endif
 std::size_t AgentSafeIpcServer::GetActiveClientCount()const{std::lock_guard lock(transport_mutex_);return active_client_fd_>=0?1:0;}
 std::string AgentSafeIpcServer::HandlePayload(const std::string&r){auto x=Dispatch(r);return x.size()<=MAX_RESPONSE?x:Err("","response_too_large","response exceeds limit");}
 std::string AgentSafeIpcServer::Dispatch(const std::string&r){P p{r.data(),r.data()+r.size()};J q;if(!p.v(q)){return Err("","malformed","invalid request");}p.ws();if(p.p!=p.e||!Exact(q,{"version","id","method","token","params"}))return Err("","schema","invalid envelope");const J*v=F(q,"version"),*id=F(q,"id"),*m=F(q,"method"),*t=F(q,"token"),*z=F(q,"params");std::uint64_t ver;
@@ -643,6 +737,7 @@ if(m->s=="session.rotate"){
 }
 return Err(id->s,"UNKNOWN_METHOD","unknown method");
 }
+#ifndef _WIN32
 bool AgentSafeIpcServer::ServeOne(std::string&error){
 int listener=-1;{std::lock_guard lock(transport_mutex_);listener=listen_fd_;if(listener<0){error="server not started";return false;}}
 pollfd ready{};ready.fd=listener;ready.events=POLLIN;
@@ -666,4 +761,42 @@ else{payload.resize(length);if(!ReadExact(c,payload.data(),payload.size(),reques
 std::string frame;if(!Frame(HandlePayload(payload),frame)){close_client();error="response framing failed";return false;}
 const auto response_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(transport_limits_.response_timeout_milliseconds);
 WriteExact(c,frame.data(),frame.size(),response_deadline);close_client();return true;}
+#else
+bool AgentSafeIpcServer::ServeOne(std::string&error){
+HANDLE pipe=nullptr,stop=nullptr,connect=nullptr;OVERLAPPED*ov=nullptr;
+{std::lock_guard lock(transport_mutex_);if(!pipe_){error="server not started";return false;}if(stopping_)return true;serving_=true;pipe=static_cast<HANDLE>(pipe_);stop=static_cast<HANDLE>(stop_event_);connect=static_cast<HANDLE>(connect_event_);ov=static_cast<OVERLAPPED*>(connect_overlapped_.get());}
+struct Finish{AgentSafeIpcServer&s;~Finish(){bool stop_now=false;{std::lock_guard lock(s.transport_mutex_);s.serving_=false;stop_now=s.stopping_;}if(stop_now)s.Stop();}}finish{*this};
+bool connected=false;
+if(!connect_pending_){
+    *ov=OVERLAPPED{};ov->hEvent=connect;ResetEvent(connect);
+    if(ConnectNamedPipe(pipe,ov))connected=true;
+    else{const DWORD e=GetLastError();if(e==ERROR_PIPE_CONNECTED)connected=true;else if(e==ERROR_IO_PENDING)connect_pending_=true;else{DisconnectNamedPipe(pipe);std::lock_guard lock(transport_mutex_);if(stopping_)return true;error="pipe connect failed";return false;}}
+}
+if(!connected){
+    HANDLE events[2]={connect,stop};
+    const DWORD r=WaitForMultipleObjects(2,events,FALSE,250);
+    if(r==WAIT_TIMEOUT)return true;
+    if(r!=WAIT_OBJECT_0)return true;  /* stop requested; Finish closes the pipe */
+    DWORD n=0;connect_pending_=false;
+    if(!GetOverlappedResult(pipe,ov,&n,FALSE)&&GetLastError()!=ERROR_PIPE_CONNECTED){DisconnectNamedPipe(pipe);return true;}
+}
+connect_pending_=false;
+{std::lock_guard lock(transport_mutex_);active_client_fd_=1;}
+const auto close_client=[&](){DisconnectNamedPipe(pipe);std::lock_guard lock(transport_mutex_);active_client_fd_=-1;};
+const auto request_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(transport_limits_.request_timeout_milliseconds);
+char header[4]{};if(!PipeTransfer(pipe,stop,header,sizeof(header),false,request_deadline)){close_client();return true;}
+if(!PipeClientIsCurrentUser(pipe)){close_client();error="peer denied";return false;}
+const std::uint32_t length=(static_cast<unsigned char>(header[0])<<24)|(static_cast<unsigned char>(header[1])<<16)|(static_cast<unsigned char>(header[2])<<8)|static_cast<unsigned char>(header[3]);
+std::string payload;
+if(length==0||length>MAX_REQUEST){payload=Err("","frame","invalid frame");}
+else{payload.resize(length);if(!PipeTransfer(pipe,stop,payload.data(),payload.size(),false,request_deadline)){close_client();return true;}}
+std::string frame;if(!Frame(HandlePayload(payload),frame)){close_client();error="response framing failed";return false;}
+const auto response_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(transport_limits_.response_timeout_milliseconds);
+if(PipeTransfer(pipe,stop,frame.data(),frame.size(),true,response_deadline)){
+    /* DisconnectNamedPipe drops unread data, so wait (bounded) for the
+       client to finish reading and close its end. */
+    char sink[64];while(PipeTransfer(pipe,stop,sink,1,false,response_deadline)){}
+}
+close_client();return true;}
+#endif
 }

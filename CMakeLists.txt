@@ -93,21 +93,14 @@ add_library(q512_core STATIC
     src/wallet/cargo.cpp
 )
 
-# Agent-Safe (the AI port) uses AF_UNIX IPC with Unix owner/permission
-# checks. It is not yet ported to Windows, so Windows builds leave it out.
-if(WIN32)
-    set(Q512_AGENT_SAFE_DEFAULT OFF)
-else()
-    set(Q512_AGENT_SAFE_DEFAULT ON)
-endif()
+# Agent-Safe (the AI port): AF_UNIX socket + uid checks on Unix, a local
+# named pipe + SID checks and owner-only DACLs on Windows (v1.0.3).
 option(Q512_ENABLE_AGENT_SAFE
-    "Build the Agent-Safe wallet IPC (AI port); Unix only for now"
-    ${Q512_AGENT_SAFE_DEFAULT})
-if(Q512_ENABLE_AGENT_SAFE AND WIN32)
-    message(FATAL_ERROR "Q512_ENABLE_AGENT_SAFE is not supported on Windows yet")
-endif()
+    "Build the Agent-Safe wallet IPC (AI port)"
+    ON)
 if(Q512_ENABLE_AGENT_SAFE)
     target_sources(q512_core PRIVATE
+        src/wallet/agent_safe_fs.cpp
         src/wallet/agent_safe_service.cpp
         src/wallet/agent_safe_adapter.cpp
         src/wallet/cargo_read.cpp
@@ -616,13 +609,31 @@ add_executable(q512_agent_safe_cargo_read_tests tests/unit/agent_safe_cargo_read
 target_link_libraries(q512_agent_safe_cargo_read_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_cargo_read_tests COMMAND q512_agent_safe_cargo_read_tests)
 
+add_executable(q512_agent_safe_transport_tests tests/unit/agent_safe_transport_tests.cpp)
+target_link_libraries(q512_agent_safe_transport_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_transport_tests COMMAND q512_agent_safe_transport_tests)
+
+# agent_safe_ipc_lifecycle_tests drives the AF_UNIX transport directly (raw sockets, fork,
+# symlinks/modes on the socket path). The Windows named-pipe transport is
+# covered by q512_agent_safe_transport_tests instead.
+if(NOT WIN32)
 add_executable(q512_agent_safe_ipc_lifecycle_tests tests/unit/agent_safe_ipc_lifecycle_tests.cpp)
 target_link_libraries(q512_agent_safe_ipc_lifecycle_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_ipc_lifecycle_tests COMMAND q512_agent_safe_ipc_lifecycle_tests)
+else()
+    message(STATUS "q512_agent_safe_ipc_lifecycle_tests: AF_UNIX-only; Windows pipe transport is tested by q512_agent_safe_transport_tests")
+endif()
 
+# agent_safe_ipc_client_tests drives the AF_UNIX transport directly (raw sockets, fork,
+# symlinks/modes on the socket path). The Windows named-pipe transport is
+# covered by q512_agent_safe_transport_tests instead.
+if(NOT WIN32)
 add_executable(q512_agent_safe_ipc_client_tests tests/unit/agent_safe_ipc_client_tests.cpp)
 target_link_libraries(q512_agent_safe_ipc_client_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_ipc_client_tests COMMAND q512_agent_safe_ipc_client_tests)
+else()
+    message(STATUS "q512_agent_safe_ipc_client_tests: AF_UNIX-only; Windows pipe transport is tested by q512_agent_safe_transport_tests")
+endif()
 
 if(Q512_BUILD_TEST_SUITE)
     function(q512_label_tests labels)

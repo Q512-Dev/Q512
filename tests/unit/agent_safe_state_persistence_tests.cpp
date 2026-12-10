@@ -9,8 +9,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "agent_safe_test_platform.hpp"
 #include <vector>
 
 namespace {
@@ -18,12 +17,12 @@ using namespace q512;
 
 struct Fixture {
     explicit Fixture(const std::string& suffix)
-        : root("/tmp/q512-agent-state-"+std::to_string(static_cast<long long>(getpid()))+"-"+suffix),
+        : root("/tmp/q512-agent-state-"+std::to_string(agent_test::Pid())+"-"+suffix),
           wallet_path(root+"/wallet.q5w"),state_path(root+"/agent.state")
     {
         std::filesystem::remove_all(root);
         std::filesystem::create_directories(root);
-        chmod(root.c_str(),0700);
+        Q512_REQUIRE(agent_test::MakePrivate(root));
         Q512_REQUIRE(wallet.Create(wallet_path,"password"));
         const auto hash=OwnerCommitment(wallet.PublicKey());owner.assign(hash.begin(),hash.end());
         Restart();
@@ -68,14 +67,17 @@ void TestTerminalRestartAndNoResurrection()
 void TestCorruptAndUnsafeFiles()
 {
     {Fixture f("corrupt");const auto proposal=f.Prepare(7);(void)proposal;auto bytes=ReadBytes(f.state_path);bytes.resize(bytes.size()/2);{std::ofstream out(f.state_path,std::ios::binary|std::ios::trunc);out.write(reinterpret_cast<const char*>(bytes.data()),static_cast<std::streamsize>(bytes.size()));}f.Restart();Q512_REQUIRE(!f.adapter->IsStateReady());}
-    {Fixture f("mode");const auto proposal=f.Prepare(8);(void)proposal;chmod(f.state_path.c_str(),0644);f.Restart();Q512_REQUIRE(!f.adapter->IsStateReady());}
+    {Fixture f("mode");const auto proposal=f.Prepare(8);(void)proposal;Q512_REQUIRE(agent_test::MakeShared(f.state_path));f.Restart();Q512_REQUIRE(!f.adapter->IsStateReady());}
+    
+#ifndef _WIN32  /* Wine cannot create symlinks */
     {Fixture f("symlink");f.adapter.reset();f.service.reset();std::filesystem::remove(f.state_path);std::filesystem::create_symlink(f.wallet_path,f.state_path);f.Restart();Q512_REQUIRE(!f.adapter->IsStateReady());}
+#endif
 }
 
 void TestBinding()
 {
     {Fixture f("network");const auto proposal=f.Prepare(9);(void)proposal;f.Restart(Network::Testnet);Q512_REQUIRE(!f.adapter->IsStateReady());}
-    const std::string root="/tmp/q512-agent-state-binding-"+std::to_string(static_cast<long long>(getpid()));std::filesystem::remove_all(root);std::filesystem::create_directories(root);chmod(root.c_str(),0700);Wallet first,second;Q512_REQUIRE(first.Create(root+"/a.q5w","password"));Q512_REQUIRE(second.Create(root+"/b.q5w","password"));AgentSafeWalletService first_service(first);AgentSafeWalletAdapter first_adapter(first_service,"",[]{return 100;},root+"/state",Network::Regtest);Q512_REQUIRE(first_adapter.IsStateReady());AgentSafeWalletService second_service(second);AgentSafeWalletAdapter second_adapter(second_service,"",[]{return 100;},root+"/state",Network::Regtest);Q512_REQUIRE(!second_adapter.IsStateReady());first.Close();second.Close();std::filesystem::remove_all(root);
+    const std::string root="/tmp/q512-agent-state-binding-"+std::to_string(agent_test::Pid());std::filesystem::remove_all(root);std::filesystem::create_directories(root);Q512_REQUIRE(agent_test::MakePrivate(root));Wallet first,second;Q512_REQUIRE(first.Create(root+"/a.q5w","password"));Q512_REQUIRE(second.Create(root+"/b.q5w","password"));AgentSafeWalletService first_service(first);AgentSafeWalletAdapter first_adapter(first_service,"",[]{return 100;},root+"/state",Network::Regtest);Q512_REQUIRE(first_adapter.IsStateReady());AgentSafeWalletService second_service(second);AgentSafeWalletAdapter second_adapter(second_service,"",[]{return 100;},root+"/state",Network::Regtest);Q512_REQUIRE(!second_adapter.IsStateReady());first.Close();second.Close();std::filesystem::remove_all(root);
 }
 
 void TestAtomicFailureBeforeNode()

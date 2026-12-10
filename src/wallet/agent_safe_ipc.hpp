@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "wallet/cargo_read.hpp"
 #include "wallet/agent_safe_adapter.hpp"
 #include <cstdint>
@@ -44,10 +45,19 @@ public:
     static bool Frame(const std::string&, std::string&);
     static bool Unframe(const std::string&, std::string&);
     static bool PeerAllowedForTest(std::uint32_t peer_uid, std::uint32_t effective_uid);
+    // Unix: a filesystem socket path. Windows: a local pipe name \\.\pipe\NAME.
+    static bool ValidEndpoint(const std::string& endpoint);
     std::size_t GetActiveClientCount() const;
 private:
     CargoFetcher cargo_fetcher_;
     AgentSafeWalletAdapter& adapter_; Network network_; const ChainParams& params_; OutputProvider outputs_; Submitter submitter_; Rotator rotator_; AgentSafeIpcTransportLimits transport_limits_; int listen_fd_{-1}; int active_client_fd_{-1}; bool stopping_{false}; std::string path_; mutable std::mutex transport_mutex_;
+#ifdef _WIN32
+    /* Named-pipe transport: one reusable pipe instance (never a gap in which
+       another process could claim the name), an event to stop waits, and a
+       connect that may stay pending across ServeOne calls. */
+    void* pipe_{nullptr}; void* stop_event_{nullptr}; void* connect_event_{nullptr};
+    std::shared_ptr<void> connect_overlapped_; bool connect_pending_{false}; bool serving_{false};
+#endif
     std::string Dispatch(const std::string& request);
 };
 }

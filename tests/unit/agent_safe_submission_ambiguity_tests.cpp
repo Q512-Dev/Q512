@@ -7,15 +7,14 @@
 #include "wallet/agent_safe_adapter.hpp"
 #include "wallet/agent_safe_submission.hpp"
 
-#include <arpa/inet.h>
+#include "compat/net.hpp"
+#include "agent_safe_test_platform.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 
 namespace {
 
@@ -43,7 +42,7 @@ bool SendAll(int fd, const std::string& data)
 {
     std::size_t offset = 0;
     while (offset < data.size()) {
-        const ssize_t sent = send(
+        const ssize_t sent = net::Send(
             fd, data.data() + offset, data.size() - offset, MSG_NOSIGNAL);
         if (sent <= 0) {
             return false;
@@ -61,27 +60,27 @@ public:
     FakeNode(std::uint16_t port, Behavior behavior, std::string response)
         : behavior_(behavior), response_(std::move(response))
     {
-        listen_fd_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        listen_fd_ = net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         Q512_REQUIRE(listen_fd_ >= 0);
         int reuse = 1;
-        Q512_REQUIRE(setsockopt(
-            listen_fd_, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0);
+        Q512_REQUIRE(net::SetSockOpt(
+            listen_fd_, SOL_SOCKET, net::REUSE_ADDRESS_OPTION, &reuse, sizeof(reuse)) == 0);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         address.sin_port = htons(port);
-        Q512_REQUIRE(bind(
+        Q512_REQUIRE(net::Bind(
             listen_fd_, reinterpret_cast<sockaddr*>(&address),
             sizeof(address)) == 0);
-        Q512_REQUIRE(listen(listen_fd_, 1) == 0);
+        Q512_REQUIRE(net::Listen(listen_fd_, 1) == 0);
         thread_ = std::thread([this]() { Run(); });
     }
 
     ~FakeNode()
     {
         if (listen_fd_ >= 0) {
-            shutdown(listen_fd_, SHUT_RDWR);
-            close(listen_fd_);
+            net::Shutdown(listen_fd_, SHUT_RDWR);
+            net::Close(listen_fd_);
         }
         if (thread_.joinable()) {
             thread_.join();
@@ -96,7 +95,7 @@ private:
     {
         sockaddr_in peer{};
         socklen_t peer_size = sizeof(peer);
-        const int fd = accept(
+        const int fd = net::Accept(
             listen_fd_, reinterpret_cast<sockaddr*>(&peer), &peer_size);
         if (fd < 0) {
             return;
@@ -107,7 +106,7 @@ private:
         char buffer[2048];
         std::size_t expected = 0;
         while (request.size() < 3 * 1024 * 1024) {
-            const ssize_t received = recv(fd, buffer, sizeof(buffer), 0);
+            const ssize_t received = net::Recv(fd, buffer, sizeof(buffer), 0);
             if (received <= 0) {
                 break;
             }
@@ -133,8 +132,8 @@ private:
         else if (behavior_ == Behavior::Timeout) {
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
         }
-        shutdown(fd, SHUT_RDWR);
-        close(fd);
+        net::Shutdown(fd, SHUT_RDWR);
+        net::Close(fd);
     }
 
     Behavior behavior_;
@@ -149,7 +148,7 @@ struct AuthorizedProposal
 {
     explicit AuthorizedProposal(const std::string& suffix)
         : root("/tmp/q512-submission-ambiguity-" +
-               std::to_string(static_cast<long long>(getpid())) + "-" + suffix),
+               std::to_string(agent_test::Pid()) + "-" + suffix),
           adapter(service, root + "/audit", []() { return 100; })
     {
         std::filesystem::remove_all(root);
@@ -207,7 +206,7 @@ struct AuthorizedProposal
 std::uint16_t Port(unsigned offset)
 {
     return static_cast<std::uint16_t>(
-        52000 + (static_cast<unsigned>(getpid()) % 1000) * 5 + offset);
+        52000 + (static_cast<unsigned>(agent_test::Pid()) % 1000) * 5 + offset);
 }
 
 void RunScenario(

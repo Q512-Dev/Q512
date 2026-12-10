@@ -4,10 +4,9 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "agent_safe_test_platform.hpp"
 using namespace q512;
-int main(){const std::string root="/tmp/q512-adapter-"+std::to_string((long long)getpid());std::filesystem::create_directories(root);Wallet w;Q512_REQUIRE(w.Create(root+"/w.q5w","pw"));const auto h=OwnerCommitment(w.PublicKey());Bytes owner(h.begin(),h.end()),recipient(32,0x22);WalletOutput u;u.outpoint.txid.fill(3);u.output={1000,owner};u.confirmed=u.spendable=true;w.Lock();SpendingPolicy policy;policy.maximum_amount=600;policy.maximum_fee=20;AgentSafeWalletService service(w,policy);std::uint64_t now=100;AgentSafeWalletAdapter adapter(service,root+"/audit",[&]{return now;});std::string read,prepare,authorize,submit,admin;Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Read),10,read));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Prepare),10,prepare));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Authorize),10,authorize));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Submit),10,submit));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Admin)|Capability(WalletCapability::Read),10,admin));ManagedProposal p;Q512_REQUIRE(adapter.Prepare(prepare,{u},recipient,500,10,5,p));Transaction tx;Q512_REQUIRE(!adapter.Authorize(read,p.proposal.id,"pw",tx,RegtestParams()));Q512_REQUIRE(adapter.Cancel(prepare,p.proposal.id));Q512_REQUIRE(!adapter.Authorize(authorize,p.proposal.id,"pw",tx,RegtestParams()));ManagedProposal live;Q512_REQUIRE(adapter.Prepare(prepare,{u},recipient,498,10,5,live));Q512_REQUIRE(adapter.Authorize(authorize,live.proposal.id,"pw",tx,RegtestParams()));Q512_REQUIRE(!adapter.Submit(read,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));Q512_REQUIRE(!adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Rejected;}));Q512_REQUIRE(adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));Q512_REQUIRE(!adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));SpendingPolicy changed=policy;changed.maximum_amount=100;Q512_REQUIRE(!adapter.UpdatePolicy(read,changed));Q512_REQUIRE(adapter.UpdatePolicy(admin,changed));std::vector<WalletAuditEvent> audit;Q512_REQUIRE(adapter.ReadAudit(admin,100,audit)&&!audit.empty());for(const auto&e:audit)Q512_REQUIRE(e.action.find("pw")==std::string::npos);
+int main(){const std::string root="/tmp/q512-adapter-"+std::to_string((long long)getpid());std::filesystem::remove_all(root);std::filesystem::create_directories(root);Wallet w;Q512_REQUIRE(w.Create(root+"/w.q5w","pw"));const auto h=OwnerCommitment(w.PublicKey());Bytes owner(h.begin(),h.end()),recipient(32,0x22);WalletOutput u;u.outpoint.txid.fill(3);u.output={1000,owner};u.confirmed=u.spendable=true;w.Lock();SpendingPolicy policy;policy.maximum_amount=600;policy.maximum_fee=20;AgentSafeWalletService service(w,policy);std::uint64_t now=100;AgentSafeWalletAdapter adapter(service,root+"/audit",[&]{return now;});std::string read,prepare,authorize,submit,admin;Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Read),10,read));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Prepare),10,prepare));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Authorize),10,authorize));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Submit),10,submit));Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Admin)|Capability(WalletCapability::Read),10,admin));ManagedProposal p;Q512_REQUIRE(adapter.Prepare(prepare,{u},recipient,500,10,5,p));Transaction tx;Q512_REQUIRE(!adapter.Authorize(read,p.proposal.id,"pw",tx,RegtestParams()));Q512_REQUIRE(adapter.Cancel(prepare,p.proposal.id));Q512_REQUIRE(!adapter.Authorize(authorize,p.proposal.id,"pw",tx,RegtestParams()));ManagedProposal live;Q512_REQUIRE(adapter.Prepare(prepare,{u},recipient,498,10,5,live));Q512_REQUIRE(adapter.Authorize(authorize,live.proposal.id,"pw",tx,RegtestParams()));Q512_REQUIRE(!adapter.Submit(read,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));Q512_REQUIRE(!adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Rejected;}));Q512_REQUIRE(adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));Q512_REQUIRE(!adapter.Submit(submit,live.proposal.id,[](const Transaction&){return NodeSubmissionResult::Accepted;}));SpendingPolicy changed=policy;changed.maximum_amount=100;Q512_REQUIRE(!adapter.UpdatePolicy(read,changed));Q512_REQUIRE(adapter.UpdatePolicy(admin,changed));std::vector<WalletAuditEvent> audit;Q512_REQUIRE(adapter.ReadAudit(admin,100,audit)&&!audit.empty());for(const auto&e:audit)Q512_REQUIRE(e.action.find("pw")==std::string::npos);
 
 /*
  * Phase 4B durable audit retention / recovery tests.
@@ -65,7 +64,7 @@ const auto retention_path=root+"/audit-retention";
 }
 
 Q512_REQUIRE(
-    ::chmod(retention_path.c_str(),0600)==0);
+    agent_test::MakePrivate(retention_path));
 
 AgentSafeWalletService retention_service(w,policy);
 
@@ -88,6 +87,7 @@ Q512_REQUIRE(ids.size()==1000);
 Q512_REQUIRE(ids.front()==7);
 Q512_REQUIRE(ids.back()==1006);
 
+#ifndef _WIN32
 struct stat retention_mode{};
 
 Q512_REQUIRE(
@@ -95,6 +95,9 @@ Q512_REQUIRE(
 
 Q512_REQUIRE(
     (retention_mode.st_mode&0777)==0600);
+#endif
+Q512_REQUIRE(
+    agent_fs::CheckPrivateFile(retention_path)==agent_fs::Status::Private);
 
 /*
  * Restart from the retained file.
@@ -142,7 +145,7 @@ const auto malformed_path=root+"/audit-malformed";
 }
 
 Q512_REQUIRE(
-    ::chmod(malformed_path.c_str(),0600)==0);
+    agent_test::MakePrivate(malformed_path));
 
 AgentSafeWalletService malformed_service(w,policy);
 
@@ -196,7 +199,7 @@ const auto unsafe_path=root+"/audit-unsafe";
 }
 
 Q512_REQUIRE(
-    ::chmod(unsafe_path.c_str(),0644)==0);
+    agent_test::MakeShared(unsafe_path));
 
 const auto unsafe_before=read_file(unsafe_path);
 
@@ -222,6 +225,8 @@ Q512_REQUIRE(
  * A symlink audit path must never be followed or replace
  * the linked target.
  */
+/* Wine cannot create symlinks (ENOSYS); reparse points are refused by agent_fs on Windows. */
+#ifndef _WIN32
 const auto symlink_target=root+"/audit-symlink-target";
 const auto symlink_path=root+"/audit-symlink";
 
@@ -232,7 +237,7 @@ const auto symlink_path=root+"/audit-symlink";
 }
 
 Q512_REQUIRE(
-    ::chmod(symlink_target.c_str(),0600)==0);
+    agent_test::MakePrivate(symlink_target));
 
 const auto symlink_before=read_file(symlink_target);
 
@@ -261,6 +266,7 @@ Q512_REQUIRE(
 
 Q512_REQUIRE(
     read_file(symlink_target)==symlink_before);
+#endif
 
 /*
  * A non-regular audit target must remain untouched.
@@ -304,7 +310,7 @@ const auto failure_path=root+"/audit-failure";
 }
 
 Q512_REQUIRE(
-    ::chmod(failure_path.c_str(),0600)==0);
+    agent_test::MakePrivate(failure_path));
 
 AgentSafeWalletService failure_service(w,policy);
 
@@ -324,7 +330,7 @@ const auto collision_path=failure_path+".tmp";
 }
 
 Q512_REQUIRE(
-    ::chmod(collision_path.c_str(),0600)==0);
+    agent_test::MakePrivate(collision_path));
 
 const auto collision_before=read_file(collision_path);
 

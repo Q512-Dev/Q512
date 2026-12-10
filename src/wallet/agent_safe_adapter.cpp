@@ -6,9 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <sstream>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "wallet/agent_safe_fs.hpp"
 namespace q512 { namespace {
 constexpr std::size_t MAX_SESSIONS=32,MAX_AUDIT=1000;constexpr std::uint64_t MIN_TTL=1,MAX_TTL=86400;
 std::string Hex(const Hash256& h){std::ostringstream o;o<<std::hex<<std::setfill('0');for(Byte b:h)o<<std::setw(2)<<(unsigned)b;return o.str();}
@@ -135,30 +133,10 @@ void AgentSafeWalletAdapter::Audit(std::string action,bool ok,const Hash256&id){
 void AgentSafeWalletAdapter::SaveAudit()const
 {
     if(audit_path_.empty())return;
-
-    struct stat existing{};
-    errno=0;
-
-    if(lstat(audit_path_.c_str(),&existing)==0){
-        if(!S_ISREG(existing.st_mode) ||
-           existing.st_uid!=geteuid() ||
-           (existing.st_mode&0077))
-            return;
-    }else if(errno!=ENOENT){
-        return;
-    }
-
+    const auto existing=agent_fs::CheckPrivateFile(audit_path_);
+    if(existing!=agent_fs::Status::Private&&existing!=agent_fs::Status::Missing)return;
     const auto temp=audit_path_+".tmp";
-
-    const int fd=open(
-        temp.c_str(),
-        O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,
-        0600);
-
-    if(fd<0)return;
-
     std::string data="Q5AUDIT1\n";
-
     for(const auto&e:audit_){
         data+=std::to_string(e.id)+'|'
             +std::to_string(e.timestamp)+'|'
@@ -166,76 +144,19 @@ void AgentSafeWalletAdapter::SaveAudit()const
             +(e.success?"1":"0")+'|'
             +Hex(e.proposal_id)+'\n';
     }
-
-    bool ok=true;
-    size_t off=0;
-
-    while(off<data.size()){
-        const auto n=write(
-            fd,
-            data.data()+off,
-            data.size()-off);
-
-        if(n<0&&errno==EINTR)continue;
-
-        if(n<=0){
-            ok=false;
-            break;
-        }
-
-        off+=(size_t)n;
-    }
-
-    if(ok && fsync(fd)!=0)
-        ok=false;
-
-    if(close(fd)!=0)
-        ok=false;
-
-    if(!ok){
-        unlink(temp.c_str());
-        return;
-    }
-
+    if(!agent_fs::CreatePrivateFile(temp,data))return;
     /*
      * Revalidate the destination immediately before replacement.
      * Never replace an unsafe object that appeared or changed
      * while the temporary audit was being written.
      */
-    struct stat current{};
-    errno=0;
-
-    if(lstat(audit_path_.c_str(),&current)==0){
-        if(!S_ISREG(current.st_mode) ||
-           current.st_uid!=geteuid() ||
-           (current.st_mode&0077)){
-            unlink(temp.c_str());
-            return;
-        }
-    }else if(errno!=ENOENT){
-        unlink(temp.c_str());
+    const auto current=agent_fs::CheckPrivateFile(audit_path_);
+    if((current!=agent_fs::Status::Private&&current!=agent_fs::Status::Missing)||!agent_fs::Replace(temp,audit_path_)){
+        agent_fs::Remove(temp);
         return;
     }
-
-    if(rename(temp.c_str(),audit_path_.c_str())!=0){
-        unlink(temp.c_str());
-        return;
-    }
-
-    const auto slash = audit_path_.find_last_of('/');
-    const std::string directory =
-        slash == std::string::npos ? "." :
-        (slash == 0 ? "/" : audit_path_.substr(0, slash));
-
-    const int dirfd=open(
-        directory.c_str(),
-        O_RDONLY|O_DIRECTORY);
-
-    if(dirfd>=0){
-        (void)fsync(dirfd);
-        close(dirfd);
-    }
+    (void)agent_fs::SyncDirectory(agent_fs::ParentOf(audit_path_));
 }
 
-void AgentSafeWalletAdapter::LoadAudit(){if(audit_path_.empty())return;struct stat s{};if(lstat(audit_path_.c_str(),&s)||!S_ISREG(s.st_mode)||s.st_uid!=geteuid()||(s.st_mode&0077))return;std::ifstream f(audit_path_);std::string line;if(!f||!std::getline(f,line)||line!="Q5AUDIT1")return;std::vector<WalletAuditEvent> parsed;while(std::getline(f,line)){std::istringstream in(line);std::string a,b,c,d,e,extra;if(!std::getline(in,a,'|')||!std::getline(in,b,'|')||!std::getline(in,c,'|')||!std::getline(in,d,'|')||!std::getline(in,e)||std::getline(in,extra))continue;WalletAuditEvent x;try{x.id=std::stoull(a);x.timestamp=std::stoull(b);}catch(...){continue;}if(c.size()>128||(d!="0"&&d!="1"))continue;x.action=c;x.success=d=="1";if(!Unhex(e,x.proposal_id))continue;parsed.push_back(x);}if(parsed.size()>MAX_AUDIT)parsed.erase(parsed.begin(),parsed.end()-MAX_AUDIT);audit_=std::move(parsed);for(const auto&e:audit_)next_event_=std::max(next_event_,e.id+1);}
+void AgentSafeWalletAdapter::LoadAudit(){if(audit_path_.empty())return;std::string raw;bool missing=false;if(!agent_fs::ReadPrivateFile(audit_path_,raw,64U*1024U*1024U,missing)||missing)return;std::istringstream f(raw);std::string line;if(!f||!std::getline(f,line))return;if(!line.empty()&&line.back()=='\r')line.pop_back();if(line!="Q5AUDIT1")return;std::vector<WalletAuditEvent> parsed;while(std::getline(f,line)){if(!line.empty()&&line.back()=='\r')line.pop_back();std::istringstream in(line);std::string a,b,c,d,e,extra;if(!std::getline(in,a,'|')||!std::getline(in,b,'|')||!std::getline(in,c,'|')||!std::getline(in,d,'|')||!std::getline(in,e)||std::getline(in,extra))continue;WalletAuditEvent x;try{x.id=std::stoull(a);x.timestamp=std::stoull(b);}catch(...){continue;}if(c.size()>128||(d!="0"&&d!="1"))continue;x.action=c;x.success=d=="1";if(!Unhex(e,x.proposal_id))continue;parsed.push_back(x);}if(parsed.size()>MAX_AUDIT)parsed.erase(parsed.begin(),parsed.end()-MAX_AUDIT);audit_=std::move(parsed);for(const auto&e:audit_)next_event_=std::max(next_event_,e.id+1);}
 }

@@ -11,11 +11,16 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include "wallet/agent_safe_win.hpp"
+#include <chrono>
+#else
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 namespace q512 {
 namespace {
@@ -461,13 +466,75 @@ std::string GenerateRequestId()
         "ipc-"+
         std::to_string(
             static_cast<unsigned long long>(
+#ifdef _WIN32
+                GetCurrentProcessId()))+
+#else
                 getpid()))+
+#endif
         "-"+
         std::to_string(
             static_cast<unsigned long long>(
                 sequence));
 }
 
+#ifdef _WIN32
+/* Windows transport (v1.0.3): local named pipe \\.\pipe\NAME. The client
+   lets the server identify (not impersonate) it, and checks that the pipe
+   is owned by the current user before sending anything. */
+constexpr DWORD IPC_TIMEOUT_MILLISECONDS=1500;
+bool ValidateSocketPath(const std::string& path)
+{
+    static const std::string prefix="\\\\.\\pipe\\";
+    if(path.size()<=prefix.size()||path.size()>200||path.compare(0,prefix.size(),prefix)!=0)return false;
+    for(std::size_t i=prefix.size();i<path.size();++i){const char c=path[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'))return false;}
+    return true;
+}
+bool PipeOwnedByCurrentUser(HANDLE pipe)
+{
+    PSID owner=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
+    if(GetSecurityInfo(pipe,SE_KERNEL_OBJECT,OWNER_SECURITY_INFORMATION,&owner,nullptr,nullptr,nullptr,&descriptor)!=ERROR_SUCCESS)return false;
+    const PSID user=agent_win::CurrentUserSid();
+    const bool ok=owner&&user&&EqualSid(owner,user);
+    LocalFree(descriptor);return ok;
+}
+HANDLE OpenPipe(const std::string& path,std::string& error)
+{
+    const std::wstring name=agent_win::Wide(path);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(IPC_TIMEOUT_MILLISECONDS);
+    for(;;){
+        HANDLE h=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,0,nullptr,OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|SECURITY_IDENTIFICATION,nullptr);
+        if(h!=INVALID_HANDLE_VALUE){
+            if(!PipeOwnedByCurrentUser(h)){CloseHandle(h);error="peer validation failed";return INVALID_HANDLE_VALUE;}
+            return h;
+        }
+        const auto now=std::chrono::steady_clock::now();
+        if(GetLastError()!=ERROR_PIPE_BUSY||now>=deadline){error="connect failed";return INVALID_HANDLE_VALUE;}
+        WaitNamedPipeW(name.c_str(),static_cast<DWORD>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count()+1));
+    }
+}
+bool Transfer(HANDLE h,char* data,std::size_t size,bool write)
+{
+    HANDLE event=CreateEventW(nullptr,TRUE,FALSE,nullptr);if(!event)return false;
+    bool ok=true;
+    while(ok&&size){
+        OVERLAPPED ov{};ov.hEvent=event;ResetEvent(event);
+        const DWORD chunk=static_cast<DWORD>(std::min<std::size_t>(size,65536));DWORD n=0;
+        const BOOL done=write?WriteFile(h,data,chunk,&n,&ov):ReadFile(h,data,chunk,&n,&ov);
+        if(!done){
+            if(GetLastError()!=ERROR_IO_PENDING){ok=false;break;}
+            if(WaitForSingleObject(event,IPC_TIMEOUT_MILLISECONDS)!=WAIT_OBJECT_0){CancelIoEx(h,&ov);GetOverlappedResult(h,&ov,&n,TRUE);ok=false;break;}
+        }
+        if(!GetOverlappedResult(h,&ov,&n,FALSE)||n==0){ok=false;break;}
+        data+=n;size-=n;
+    }
+    CloseHandle(event);return ok;
+}
+bool WriteAll(HANDLE h,const char* data,std::size_t size){return Transfer(h,const_cast<char*>(data),size,true);}
+bool ReadAll(HANDLE h,char* data,std::size_t size){return Transfer(h,data,size,false);}
+void CloseConnection(HANDLE h){CloseHandle(h);}
+
+#else
 bool ValidateSocketPath(
     const std::string& path)
 {
@@ -579,6 +646,9 @@ bool ReadAll(
 
     return true;
 }
+
+void CloseConnection(int fd){close(fd);}
+#endif
 
 void InvalidResponse(
     AgentSafeIpcClientResult& result)
@@ -840,6 +910,14 @@ AgentSafeIpcClient::Call(
         return result;
     }
 
+#ifdef _WIN32
+    std::string open_error;
+    const HANDLE fd=OpenPipe(socket_path_,open_error);
+    if(fd==INVALID_HANDLE_VALUE){
+        result.transport_error=open_error;
+        return result;
+    }
+#else
     int fd=
         socket(
             AF_UNIX,
@@ -859,7 +937,7 @@ AgentSafeIpcClient::Call(
     timeout.tv_usec=IPC_TIMEOUT_MICROSECONDS%1000000;
     if(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout))!=0 ||
        setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout))!=0){
-        close(fd);
+        CloseConnection(fd);
         result.transport_error="transport setup failed";
         return result;
     }
@@ -884,7 +962,7 @@ AgentSafeIpcClient::Call(
            reinterpret_cast<sockaddr*>(
                &address),
            address_length)!=0){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "connect failed";
@@ -904,13 +982,14 @@ AgentSafeIpcClient::Call(
            &peer,
            &peer_size)!=0 ||
        peer.uid!=geteuid()){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "peer validation failed";
 
         return result;
     }
+#endif
 #endif
 
     std::string frame(
@@ -947,7 +1026,7 @@ AgentSafeIpcClient::Call(
            fd,
            frame.data(),
            frame.size())){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "write failed";
@@ -961,7 +1040,7 @@ AgentSafeIpcClient::Call(
            fd,
            header,
            sizeof(header))){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "truncated response";
@@ -981,7 +1060,7 @@ AgentSafeIpcClient::Call(
 
     if(response_size==0 ||
        response_size>MAX_RESPONSE){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "invalid response frame";
@@ -997,7 +1076,7 @@ AgentSafeIpcClient::Call(
            fd,
            response.data(),
            response.size())){
-        close(fd);
+        CloseConnection(fd);
 
         result.transport_error=
             "invalid response frame";
@@ -1005,7 +1084,7 @@ AgentSafeIpcClient::Call(
         return result;
     }
 
-    close(fd);
+    CloseConnection(fd);
 
     ParseResponse(
         response,

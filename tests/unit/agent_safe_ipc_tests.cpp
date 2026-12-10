@@ -5,11 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include "agent_safe_test_platform.hpp"
+#ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 using namespace q512;
 int main() {
- const std::string root="/tmp/q512-ipc-"+std::to_string((long long)getpid()); std::filesystem::create_directory(root);
+ const std::string root="/tmp/q512-ipc-"+std::to_string(agent_test::Pid()); std::filesystem::remove_all(root); std::filesystem::create_directory(root);
  Wallet w; Q512_REQUIRE(w.Create(root+"/w.q5w","pw")); const auto h=OwnerCommitment(w.PublicKey()); WalletOutput u; u.outpoint.txid.fill(7); u.output.value=100000; u.output.script=Bytes(h.begin(),h.end()); u.confirmed=u.spendable=true; w.Lock();
  AgentSafeWalletService service(w); std::uint64_t now=100; AgentSafeWalletAdapter adapter(service,root+"/audit",[&]{return now;}); std::string read,prepare,auth,submit,admin;
  Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Read),100,read));
@@ -18,7 +21,7 @@ int main() {
  Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Submit),100,submit));
  Q512_REQUIRE(adapter.CreateSession(Capability(WalletCapability::Admin)|Capability(WalletCapability::Read),100,admin));
  bool rotated=false; AgentSafeIpcServer s(adapter,Network::Regtest,RegtestParams(),[&](std::vector<WalletOutput>&o){o={u};return true;},[](const Transaction&){return NodeSubmissionResult::Accepted;},[&](const std::string& name){rotated=name=="read";return rotated;});
- std::string framed,payload; Q512_REQUIRE(AgentSafeIpcServer::Frame("{}",framed)); Q512_REQUIRE(AgentSafeIpcServer::Unframe(framed,payload)&&payload=="{}"); Q512_REQUIRE(!AgentSafeIpcServer::Unframe(std::string(4,'\0'),payload)); Q512_REQUIRE(!AgentSafeIpcServer::Unframe(framed+"x",payload)); Q512_REQUIRE(AgentSafeIpcServer::PeerAllowedForTest(geteuid(),geteuid())); Q512_REQUIRE(!AgentSafeIpcServer::PeerAllowedForTest(geteuid()+1,geteuid()));
+ std::string framed,payload; Q512_REQUIRE(AgentSafeIpcServer::Frame("{}",framed)); Q512_REQUIRE(AgentSafeIpcServer::Unframe(framed,payload)&&payload=="{}"); Q512_REQUIRE(!AgentSafeIpcServer::Unframe(std::string(4,'\0'),payload)); Q512_REQUIRE(!AgentSafeIpcServer::Unframe(framed+"x",payload)); Q512_REQUIRE(AgentSafeIpcServer::PeerAllowedForTest(1000u,1000u)); Q512_REQUIRE(!AgentSafeIpcServer::PeerAllowedForTest(1001u,1000u));
  auto call=[&](const std::string&t,const std::string&m,const std::string&p){return s.HandlePayload("{\"version\":1,\"id\":\"x\",\"method\":\""+m+"\",\"token\":\""+t+"\",\"params\":"+p+"}");};
 
  auto extract_id=[](const std::string& response){
@@ -404,8 +407,8 @@ int main() {
  Q512_REQUIRE(call(admin,"session.rotate","{\"name\":\"bad\"}").find("\"ok\":false")!=std::string::npos);
  Q512_REQUIRE(call(admin,"session.rotate","{\"name\":\"read\"}").find("rotated")!=std::string::npos&&rotated);
 
- const auto token_dir=std::filesystem::path(root)/"tokens"; std::filesystem::create_directory(token_dir); chmod(token_dir.c_str(),0700);
- const auto read_file=token_dir/"read.token", admin_file=token_dir/"admin.token"; Q512_REQUIRE(agent_token::Bootstrap(adapter,Capability(WalletCapability::Read),read_file)); Q512_REQUIRE(agent_token::Bootstrap(adapter,Capability(WalletCapability::Admin)|Capability(WalletCapability::Read),admin_file)); std::string old_read,new_read,admin_file_token; Q512_REQUIRE(agent_token::Read(read_file,old_read)&&agent_token::Read(admin_file,admin_file_token)); Q512_REQUIRE(agent_token::Rotate(adapter,Capability(WalletCapability::Read),read_file,admin_file)); Q512_REQUIRE(agent_token::Read(read_file,new_read)&&new_read!=old_read); AgentSafeWalletInfo info; Q512_REQUIRE(!adapter.ReadInfo(old_read,Network::Regtest,{u},info)); Q512_REQUIRE(adapter.ReadInfo(new_read,Network::Regtest,{u},info)); struct stat rotated_mode{}; Q512_REQUIRE(!lstat(read_file.c_str(),&rotated_mode)&&(rotated_mode.st_mode&0777)==0600); Q512_REQUIRE(!std::filesystem::exists(read_file.string()+".rotate.tmp"));
+ const auto token_dir=std::filesystem::path(root)/"tokens"; std::filesystem::create_directory(token_dir); Q512_REQUIRE(agent_test::MakePrivate(token_dir));
+ const auto read_file=token_dir/"read.token", admin_file=token_dir/"admin.token"; Q512_REQUIRE(agent_token::Bootstrap(adapter,Capability(WalletCapability::Read),read_file)); Q512_REQUIRE(agent_token::Bootstrap(adapter,Capability(WalletCapability::Admin)|Capability(WalletCapability::Read),admin_file)); std::string old_read,new_read,admin_file_token; Q512_REQUIRE(agent_token::Read(read_file,old_read)&&agent_token::Read(admin_file,admin_file_token)); Q512_REQUIRE(agent_token::Rotate(adapter,Capability(WalletCapability::Read),read_file,admin_file)); Q512_REQUIRE(agent_token::Read(read_file,new_read)&&new_read!=old_read); AgentSafeWalletInfo info; Q512_REQUIRE(!adapter.ReadInfo(old_read,Network::Regtest,{u},info)); Q512_REQUIRE(adapter.ReadInfo(new_read,Network::Regtest,{u},info)); Q512_REQUIRE(agent_fs::CheckPrivateFile(agent_test::U8(read_file))==agent_fs::Status::Private); Q512_REQUIRE(!std::filesystem::exists(agent_test::U8(read_file)+".rotate.tmp"));
 
  // A rotated token must remain usable after a fresh adapter restart,
  // while the old token must not be resurrected.
@@ -447,9 +450,7 @@ int main() {
          unsafe_file,
          unsafe_token));
  Q512_REQUIRE(
-     ::chmod(
-         unsafe_file.c_str(),
-         0644)==0);
+     agent_test::MakeShared(unsafe_file));
  Q512_REQUIRE(
      !agent_token::Rotate(
          adapter,
@@ -463,11 +464,10 @@ int main() {
          {u},
          info));
  Q512_REQUIRE(
-     ::chmod(
-         unsafe_file.c_str(),
-         0600)==0);
+     agent_test::MakePrivate(unsafe_file));
 
  // Symlink and non-regular token targets must fail closed.
+#ifndef _WIN32  /* Wine cannot create symlinks; agent_fs refuses reparse points */
  const auto symlink_file=token_dir/"symlink.token";
  Q512_REQUIRE(
      ::symlink(
@@ -483,6 +483,7 @@ int main() {
      ::unlink(
          symlink_file.c_str())==0);
 
+#endif
  const auto directory_file=token_dir/"directory.token";
  Q512_REQUIRE(
      std::filesystem::create_directory(
@@ -503,9 +504,7 @@ int main() {
      std::filesystem::create_directory(
          failure_dir));
  Q512_REQUIRE(
-     ::chmod(
-         failure_dir.c_str(),
-         0700)==0);
+     agent_test::MakePrivate(failure_dir));
 
  const auto failure_read=
      failure_dir/"read.token";
@@ -531,9 +530,8 @@ int main() {
          failure_old));
 
  Q512_REQUIRE(
-     ::chmod(
-         failure_dir.c_str(),
-         0500)==0);
+     agent_test::MakeReadOnlyDir(failure_dir));
+ if(agent_test::ReadOnlyDirEnforced(failure_dir)){
 
  Q512_REQUIRE(
      !agent_token::Rotate(
@@ -543,9 +541,7 @@ int main() {
          failure_admin));
 
  Q512_REQUIRE(
-     ::chmod(
-         failure_dir.c_str(),
-         0700)==0);
+     agent_test::MakePrivate(failure_dir));
 
  std::string failure_unchanged;
  Q512_REQUIRE(
@@ -564,6 +560,7 @@ int main() {
  Q512_REQUIRE(
      !std::filesystem::exists(
          failure_read.string()+".rotate.tmp"));
+ }
 
  Q512_REQUIRE(
      agent_token::Rotate(

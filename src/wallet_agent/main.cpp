@@ -2,6 +2,7 @@
 #include "miner/rpc_client.hpp"
 #include "wallet/agent_safe_adapter.hpp"
 #include "wallet/agent_token_store.hpp"
+#include "wallet/agent_safe_fs.hpp"
 #include "wallet/agent_safe_ipc.hpp"
 #include "wallet/agent_safe_submission.hpp"
 #include "wallet/agent_safe_service.hpp"
@@ -16,11 +17,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <fcntl.h>
 #include <iostream>
 #include <string>
+#ifndef _WIN32
 #include <sys/stat.h>
-#include <unistd.h>
+#endif
 #include <vector>
 
 namespace {
@@ -49,7 +50,11 @@ void Usage()
     std::cout
         << "q512-wallet-agent \\\n"
         << "  --wallet=PATH \\\n"
+#ifdef _WIN32
+        << "  --socket=\\\\.\\pipe\\NAME \\\n"
+#else
         << "  --socket=PATH \\\n"
+#endif
         << "  --token-dir=PATH \\\n"
         << "  --audit=PATH \\\n"
         << "  [--state=PATH] \\\n"
@@ -163,117 +168,16 @@ bool ParseArguments(int argc, char** argv, Config& config)
         !config.audit.empty();
 }
 
+std::string U8(const std::filesystem::path& path)
+{
+    const auto text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
+
 bool EnsurePrivateDirectory(const std::filesystem::path& path)
 {
-    if (path.empty()) {
-        return false;
-    }
-
-    struct stat status{};
-
-    if (lstat(path.c_str(), &status) != 0) {
-        if (errno != ENOENT) {
-            return false;
-        }
-
-        if (mkdir(path.c_str(), 0700) != 0) {
-            return false;
-        }
-
-        if (lstat(path.c_str(), &status) != 0) {
-            return false;
-        }
-    }
-
-    return
-        S_ISDIR(status.st_mode) &&
-        status.st_uid == geteuid() &&
-        (status.st_mode & 0077) == 0;
-}
-
-bool WriteAll(int fd, const std::string& value)
-{
-    std::size_t offset = 0;
-
-    while (offset < value.size()) {
-        const ssize_t written =
-            write(
-                fd,
-                value.data() + offset,
-                value.size() - offset);
-
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-
-        if (written <= 0) {
-            return false;
-        }
-
-        offset += static_cast<std::size_t>(written);
-    }
-
-    return true;
-}
-
-bool WriteTokenFile(
-    const std::filesystem::path& path,
-    const std::string& token)
-{
-    if (token.size() != 64) {
-        return false;
-    }
-
-    const int fd =
-        open(
-            path.c_str(),
-            O_WRONLY |
-            O_CREAT |
-            O_EXCL |
-#ifdef O_NOFOLLOW
-            O_NOFOLLOW |
-#endif
-            0600,
-            0600);
-
-    if (fd < 0) {
-        return false;
-    }
-
-    bool ok =
-        WriteAll(fd, token + "\n") &&
-        fsync(fd) == 0;
-
-    struct stat status{};
-
-    if (ok) {
-        ok =
-            fstat(fd, &status) == 0 &&
-            S_ISREG(status.st_mode) &&
-            status.st_uid == geteuid() &&
-            (status.st_mode & 0077) == 0;
-    }
-
-    close(fd);
-
-    if (!ok) {
-        unlink(path.c_str());
-    }
-
-    return ok;
-}
-
-bool ReadTokenFile(const std::filesystem::path& path,std::string& token)
-{
-    struct stat status{};
-    if(lstat(path.c_str(),&status)!=0||!S_ISREG(status.st_mode)||status.st_uid!=geteuid()||(status.st_mode&0077)!=0)return false;
-    const int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW);
-    if(fd<0)return false;
-    char buffer[66]{}; const ssize_t n=read(fd,buffer,sizeof(buffer)); close(fd);
-    if(n!=65||buffer[64]!='\n')return false;
-    token.assign(buffer,64);
-    for(char c:token)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
-    return true;
+    const auto text = path.u8string();
+    return q512::agent_fs::EnsurePrivateDirectory(std::string(text.begin(), text.end()));
 }
 
 std::uint64_t CurrentTime()
@@ -288,7 +192,7 @@ std::uint64_t CurrentTime()
 bool CreateBootstrapToken(
     q512::AgentSafeWalletAdapter& adapter,
     q512::AdapterCapabilities capabilities,
-    const std::filesystem::path& path)
+    const std::string& path)
 {
     return q512::agent_token::Bootstrap(adapter,capabilities,path);
 }
@@ -296,8 +200,8 @@ bool CreateBootstrapToken(
 bool RotateToken(
     q512::AgentSafeWalletAdapter& adapter,
     q512::AdapterCapabilities capabilities,
-    const std::filesystem::path& path,
-    const std::filesystem::path& admin_path)
+    const std::string& path,
+    const std::string& admin_path)
 {
     return q512::agent_token::Rotate(adapter,capabilities,path,admin_path);
 }
@@ -306,7 +210,9 @@ bool RotateToken(
 
 int main(int argc, char** argv)
 {
+#ifndef _WIN32
     umask(0077);
+#endif
 
     Config config;
 
@@ -344,7 +250,18 @@ int main(int argc, char** argv)
         state_parent = ".";
     }
 
+    /* Windows: the socket is a named pipe (\\.\pipe\NAME), protected by
+       its own owner-only DACL and peer SID check, so it has no parent dir. */
+#ifdef _WIN32
+    (void)socket_parent;
+    if (!q512::AgentSafeIpcServer::ValidEndpoint(config.socket)) {
+        std::cerr << "--socket must be a local pipe name: \\\\.\\pipe\\NAME\n";
+        return 1;
+    }
+    if (
+#else
     if (!EnsurePrivateDirectory(socket_parent) ||
+#endif
         !EnsurePrivateDirectory(token_dir) ||
         !EnsurePrivateDirectory(audit_parent) ||
         !EnsurePrivateDirectory(state_parent)) {
@@ -377,20 +294,15 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const auto read_path =
-        token_dir / "read.token";
+    const std::string read_path = U8(token_dir / "read.token");
 
-    const auto prepare_path =
-        token_dir / "prepare.token";
+    const std::string prepare_path = U8(token_dir / "prepare.token");
 
-    const auto authorize_path =
-        token_dir / "authorize.token";
+    const std::string authorize_path = U8(token_dir / "authorize.token");
 
-    const auto submit_path =
-        token_dir / "submit.token";
+    const std::string submit_path = U8(token_dir / "submit.token");
 
-    const auto admin_path =
-        token_dir / "admin.token";
+    const std::string admin_path = U8(token_dir / "admin.token");
 
     if (!CreateBootstrapToken(
             adapter,
@@ -537,6 +449,10 @@ int main(int argc, char** argv)
         return 1;
     }
 
+#ifdef _WIN32
+    std::signal(SIGINT, HandleSignal);
+    std::signal(SIGTERM, HandleSignal);
+#else
     struct sigaction action{};
     action.sa_handler = HandleSignal;
     sigemptyset(&action.sa_mask);
@@ -544,6 +460,7 @@ int main(int argc, char** argv)
 
     sigaction(SIGINT, &action, nullptr);
     sigaction(SIGTERM, &action, nullptr);
+#endif
 
     std::cout
         << "Q512 wallet agent ready\n"

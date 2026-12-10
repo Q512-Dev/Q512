@@ -1,10 +1,7 @@
 #include "wallet/agent_token_store.hpp"
 
 #include <algorithm>
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "wallet/agent_safe_fs.hpp"
 
 namespace q512::agent_token {
 namespace {
@@ -17,69 +14,11 @@ void Cleanse(std::string& value)
     value.clear();
 }
 
-bool WriteAll(int fd, const std::string& value)
-{
-    std::size_t offset = 0;
-
-    while (offset < value.size()) {
-        const ssize_t written =
-            write(
-                fd,
-                value.data() + offset,
-                value.size() - offset);
-
-        if (written < 0 && errno == EINTR) {
-            continue;
-        }
-
-        if (written <= 0) {
-            return false;
-        }
-
-        offset += static_cast<std::size_t>(written);
-    }
-
-    return true;
-}
-
 bool Write(
     const std::string& path,
     const std::string& token)
 {
-    if (token.size() != 64) {
-        return false;
-    }
-
-    const int fd =
-        open(
-            path.c_str(),
-            O_WRONLY |
-            O_CREAT |
-            O_EXCL |
-            O_NOFOLLOW,
-            0600);
-
-    if (fd < 0) {
-        return false;
-    }
-
-    struct stat status{};
-
-    const bool ok =
-        WriteAll(fd, token + "\n") &&
-        fsync(fd) == 0 &&
-        fstat(fd, &status) == 0 &&
-        S_ISREG(status.st_mode) &&
-        status.st_uid == geteuid() &&
-        (status.st_mode & 0077) == 0;
-
-    close(fd);
-
-    if (!ok) {
-        unlink(path.c_str());
-    }
-
-    return ok;
+    return token.size() == 64 && agent_fs::CreatePrivateFile(path, token + "\n");
 }
 
 } // namespace
@@ -88,38 +27,15 @@ bool Read(
     const std::string& path,
     std::string& token)
 {
-    struct stat status{};
-
-    if (lstat(path.c_str(), &status) != 0 ||
-        !S_ISREG(status.st_mode) ||
-        status.st_uid != geteuid() ||
-        (status.st_mode & 0077) != 0) {
+    std::string data;
+    bool missing = false;
+    if (!agent_fs::ReadPrivateFile(path, data, 65, missing) || missing ||
+        data.size() != 65 || data[64] != '\n') {
+        Cleanse(data);
         return false;
     }
-
-    const int fd =
-        open(
-            path.c_str(),
-            O_RDONLY | O_NOFOLLOW);
-
-    if (fd < 0) {
-        return false;
-    }
-
-    char buffer[66]{};
-
-    const ssize_t count =
-        read(fd, buffer, sizeof(buffer));
-
-    close(fd);
-
-    if (count != 65 ||
-        buffer[64] != '\n') {
-        return false;
-    }
-
-    token.assign(buffer, 64);
-
+    token.assign(data, 0, 64);
+    Cleanse(data);
     for (const char c : token) {
         if (!((c >= '0' && c <= '9') ||
               (c >= 'a' && c <= 'f'))) {
@@ -127,7 +43,6 @@ bool Read(
             return false;
         }
     }
-
     return true;
 }
 
@@ -137,10 +52,10 @@ bool Bootstrap(
     const std::string& path)
 {
     std::string token;
-    struct stat status{};
     bool ok = false;
+    const auto status = agent_fs::CheckPrivateFile(path);
 
-    if (lstat(path.c_str(), &status) == 0) {
+    if (status == agent_fs::Status::Private || status == agent_fs::Status::Unsafe) {
         ok =
             Read(path, token) &&
             adapter.BootstrapSession(
@@ -148,7 +63,7 @@ bool Bootstrap(
                 capabilities,
                 SESSION_TTL);
     }
-    else if (errno == ENOENT) {
+    else if (status == agent_fs::Status::Missing) {
         ok =
             adapter.CreateSession(
                 capabilities,
@@ -207,7 +122,7 @@ bool Rotate(
     auto fail_before_replace =
         [&](bool remove_temporary) {
             if (remove_temporary) {
-                unlink(temporary.c_str());
+                agent_fs::Remove(temporary);
             }
 
             cleanup_new_session();
@@ -219,15 +134,7 @@ bool Rotate(
             return false;
         };
 
-    struct stat temporary_status{};
-
-    if (lstat(
-            temporary.c_str(),
-            &temporary_status) == 0) {
-        return fail_before_replace(false);
-    }
-
-    if (errno != ENOENT) {
+    if (agent_fs::CheckPrivateFile(temporary) != agent_fs::Status::Missing) {
         return fail_before_replace(false);
     }
 
@@ -249,9 +156,7 @@ bool Rotate(
 
     Cleanse(current_token);
 
-    if (rename(
-            temporary.c_str(),
-            path.c_str()) != 0) {
+    if (!agent_fs::Replace(temporary, path)) {
         return fail_before_replace(true);
     }
 

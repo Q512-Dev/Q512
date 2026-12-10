@@ -7,11 +7,9 @@
 #include <openssl/rand.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <fcntl.h>
+#include "wallet/agent_safe_fs.hpp"
+
 #include <set>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace q512 { namespace {
 
@@ -63,22 +61,11 @@ bool GetProposal(Reader&r,std::uint32_t version,TransactionProposal&p){std::uint
 bool PutArtifact(Writer&w,const PendingHistoryArtifact&a){w.Hash(a.proposal_id);w.Hash(a.txid);w.Hash(a.transaction_authentication_hash);w.Hash(a.base_wallet_hash);if(!w.Blob(a.encrypted_wallet_file))return false;w.Hash(a.record.txid);w.U8(static_cast<std::uint8_t>(a.record.direction));w.U8(static_cast<std::uint8_t>(a.record.state));w.I64(a.record.amount);w.U64(a.record.fee);w.Hash(a.record.block_hash);w.U64(a.record.block_height);w.U8(a.consumed?1:0);return true;}
 bool GetArtifact(Reader&r,PendingHistoryArtifact&a){std::uint8_t direction,state,consumed;if(!r.Hash(a.proposal_id)||!r.Hash(a.txid)||!r.Hash(a.transaction_authentication_hash)||!r.Hash(a.base_wallet_hash)||!r.Blob(a.encrypted_wallet_file,MAX_ARTIFACT_SIZE)||!r.Hash(a.record.txid)||!r.U8(direction)||!r.U8(state)||!r.I64(a.record.amount)||!r.U64(a.record.fee)||!r.Hash(a.record.block_hash)||!r.U64(a.record.block_height)||!r.U8(consumed))return false;if(direction<1||direction>3||state<1||state>3||consumed>1||consumed!=0||!MoneyRange(a.record.amount))return false;a.record.direction=static_cast<WalletTransactionDirection>(direction);a.record.state=static_cast<WalletTransactionState>(state);a.consumed=false;return true;}
 
-bool SafeParent(const std::string& path){
-    auto slash = path.find_last_of('/');
-    std::string parent = slash == std::string::npos ? "." :
-        (slash == 0 ? "/" : path.substr(0, slash));
-
-    struct stat s{};
-    return lstat(parent.c_str(), &s) == 0 &&
-           S_ISDIR(s.st_mode) &&
-           s.st_uid == geteuid() &&
-           (s.st_mode & 0077) == 0;
-}
-bool SafeDestination(const std::string&path,bool&exists){struct stat s{};errno=0;if(lstat(path.c_str(),&s)==0){exists=true;return S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&(s.st_mode&0077)==0;}exists=false;return errno==ENOENT;}
-bool WriteAll(int fd,const Bytes&data){std::size_t offset=0;while(offset<data.size()){const auto n=write(fd,data.data()+offset,data.size()-offset);if(n<0&&errno==EINTR)continue;if(n<=0)return false;offset+=static_cast<std::size_t>(n);}return true;}
-bool ReadStateFile(const std::string&path,Bytes&data,bool&missing){missing=false;if(!SafeParent(path))return false;bool exists=false;if(!SafeDestination(path,exists))return false;if(!exists){missing=true;return true;}const int fd=open(path.c_str(),O_RDONLY|O_NOFOLLOW);if(fd<0)return false;struct stat s{};bool ok=fstat(fd,&s)==0&&S_ISREG(s.st_mode)&&s.st_uid==geteuid()&&(s.st_mode&0077)==0&&s.st_size>=0&&static_cast<std::uint64_t>(s.st_size)<=MAX_STATE_SIZE;if(ok){data.resize(static_cast<std::size_t>(s.st_size));std::size_t off=0;while(off<data.size()){const auto n=read(fd,data.data()+off,data.size()-off);if(n<0&&errno==EINTR)continue;if(n<=0){ok=false;break;}off+=static_cast<std::size_t>(n);}}if(close(fd)!=0)ok=false;return ok;}
+bool SafeParent(const std::string& path){return agent_fs::CheckPrivateDirectory(agent_fs::ParentOf(path))==agent_fs::Status::Private;}
+bool SafeDestination(const std::string&path,bool&exists){const auto status=agent_fs::CheckPrivateFile(path);exists=status!=agent_fs::Status::Missing;return status==agent_fs::Status::Private||status==agent_fs::Status::Missing;}
+bool ReadStateFile(const std::string&path,Bytes&data,bool&missing){missing=false;if(!SafeParent(path))return false;std::string raw;if(!agent_fs::ReadPrivateFile(path,raw,MAX_STATE_SIZE,missing))return false;data.assign(raw.begin(),raw.end());return true;}
 std::string TempPath(const std::string&path){Byte random[16];if(RAND_bytes(random,sizeof(random))!=1)return {};static constexpr char hex[]="0123456789abcdef";std::string suffix=".tmp.";for(Byte b:random){suffix+=hex[b>>4];suffix+=hex[b&15];}return path+suffix;}
-bool AtomicWriteState(const std::string&path,const Bytes&data,const AgentSafeWalletAdapter::StateWriteHook&hook){if(!SafeParent(path))return false;bool exists=false;if(!SafeDestination(path,exists))return false;const auto temp=TempPath(path);if(temp.empty())return false;const int fd=open(temp.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(fd<0)return false;bool ok=WriteAll(fd,data)&&fsync(fd)==0;if(close(fd)!=0)ok=false;if(!ok||(hook&&!hook())){unlink(temp.c_str());return false;}if(!SafeDestination(path,exists)){unlink(temp.c_str());return false;}if(rename(temp.c_str(),path.c_str())!=0){unlink(temp.c_str());return false;}const auto slash=path.find_last_of('/');std::string parent=slash==std::string::npos?".":(slash==0?"/":path.substr(0,slash));const int dirfd=open(parent.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(dirfd<0)return false;ok=fsync(dirfd)==0;if(close(dirfd)!=0)ok=false;return ok;}
+bool AtomicWriteState(const std::string&path,const Bytes&data,const AgentSafeWalletAdapter::StateWriteHook&hook){if(!SafeParent(path))return false;bool exists=false;if(!SafeDestination(path,exists))return false;const auto temp=TempPath(path);if(temp.empty())return false;if(!agent_fs::CreatePrivateFile(temp,std::string(data.begin(),data.end())))return false;if(hook&&!hook()){agent_fs::Remove(temp);return false;}if(!SafeDestination(path,exists)){agent_fs::Remove(temp);return false;}if(!agent_fs::Replace(temp,path)){agent_fs::Remove(temp);return false;}return agent_fs::SyncDirectory(agent_fs::ParentOf(path));}
 
 bool IsSafeTerminal(ProposalStatus status){return status==ProposalStatus::Submitted||status==ProposalStatus::Cancelled||status==ProposalStatus::Expired;}
 
