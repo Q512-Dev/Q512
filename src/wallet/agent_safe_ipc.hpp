@@ -1,4 +1,5 @@
 #pragma once
+#include "wallet/cargo_read.hpp"
 #include "wallet/agent_safe_adapter.hpp"
 #include <cstdint>
 #include <functional>
@@ -21,6 +22,19 @@ public:
     using OutputProvider = std::function<bool(std::vector<WalletOutput>&)>;
     using Submitter = AgentSafeWalletService::Submitter;
     using Rotator = std::function<bool(const std::string&)>;
+    /* v1.0.3 cargo.read: fetch a confirmed transaction. `blockhash` (64 hex)
+       or `height` locates the block; `tx_hex`, when non-empty, is a raw
+       transaction supplied by the caller. Returns false with `error` set. */
+    struct CargoLookup
+    {
+        std::string txid;
+        std::string blockhash;
+        bool have_height{false};
+        std::uint64_t height{0};
+        std::string tx_hex;
+    };
+    using CargoFetcher = std::function<bool(const CargoLookup&, Transaction&, std::string& error)>;
+    void SetCargoFetcher(CargoFetcher fetcher) { cargo_fetcher_ = std::move(fetcher); }
     AgentSafeIpcServer(AgentSafeWalletAdapter&, Network, const ChainParams&, OutputProvider, Submitter, Rotator = {}, AgentSafeIpcTransportLimits = {});
     ~AgentSafeIpcServer();
     bool Start(const std::string& path, std::string& error);
@@ -32,6 +46,7 @@ public:
     static bool PeerAllowedForTest(std::uint32_t peer_uid, std::uint32_t effective_uid);
     std::size_t GetActiveClientCount() const;
 private:
+    CargoFetcher cargo_fetcher_;
     AgentSafeWalletAdapter& adapter_; Network network_; const ChainParams& params_; OutputProvider outputs_; Submitter submitter_; Rotator rotator_; AgentSafeIpcTransportLimits transport_limits_; int listen_fd_{-1}; int active_client_fd_{-1}; bool stopping_{false}; std::string path_; mutable std::mutex transport_mutex_;
     std::string Dispatch(const std::string& request);
 };

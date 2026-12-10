@@ -1,4 +1,5 @@
 #pragma once
+#include "wallet/cargo_read.hpp"
 #include "wallet/wallet.hpp"
 #include "consensus/consensus.hpp"
 #include <functional>
@@ -21,6 +22,8 @@ public:
     using Submitter = std::function<NodeSubmissionResult(const Transaction&)>;
     explicit AgentSafeWalletService(Wallet& wallet, SpendingPolicy policy = {});
     AgentSafeWalletInfo ReadInfo(Network network, const std::vector<WalletOutput>& outputs) const;
+    /* v1.0.3 cargo.read (read-only). */
+    CargoReadStatus ReadCargo(const Transaction& transaction, CargoReadResult& result) const;
     bool Prepare(const std::vector<WalletOutput>& available, const Bytes& recipient, Amount amount, std::uint64_t fee, TransactionProposal& proposal);
     bool Prepare(const std::vector<WalletOutput>& available, const Bytes& recipient, Amount amount, WalletFeePolicy fee_policy, TransactionProposal& proposal);
     bool Authorize(const Hash256& proposal_id, const std::string& password, Transaction& authorized, const ChainParams& params = MainnetParams());

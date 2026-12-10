@@ -1,4 +1,5 @@
 #include "wallet/agent_safe_service.hpp"
+#include "wallet/cargo_read.hpp"
 #include "core/serialize.hpp"
 #include "core/transaction_crypto.hpp"
 #include "crypto/hash.hpp"
@@ -38,4 +39,9 @@ std::size_t AgentSafeWalletService::GetUncertainProposalCount()const noexcept{re
 std::size_t AgentSafeWalletService::GetRecoverySlotCount()const noexcept{return static_cast<std::size_t>(std::count_if(proposals_.begin(),proposals_.end(),[](const auto& proposal){return proposal.uncertain||proposal.recovery_reserved;}));}
 bool AgentSafeWalletService::HasPendingRecoveryArtifact(const Hash256&id)const{const auto it=std::find_if(proposals_.begin(),proposals_.end(),[&](const auto& proposal){return proposal.view.id==id;});return it!=proposals_.end()&&it->uncertain&&it->authorized.has_value()&&it->artifact.has_value()&&!it->artifact->encrypted_wallet_file.empty();}
 bool AgentSafeWalletService::UpdatePolicy(const SpendingPolicy& policy){if(!MoneyRange(policy.maximum_amount)||policy.maximum_amount<=0||policy.maximum_fee>static_cast<std::uint64_t>(MAX_MONEY)||policy.allowed_recipients.size()>128)return false;for(const auto& recipient:policy.allowed_recipients)if(recipient.size()!=LEGACY_OWNER_COMMITMENT_SIZE)return false;policy_=policy;return true;}
+
+CargoReadStatus AgentSafeWalletService::ReadCargo(const Transaction& transaction, CargoReadResult& result) const
+{
+    return ReadCargoForWallet(wallet_, transaction, result);
+}
 }

@@ -504,6 +504,28 @@ int main(int argc, char** argv)
             return false;
         });
 
+    server.SetCargoFetcher(
+        [&](const q512::AgentSafeIpcServer::CargoLookup& lookup,
+            q512::Transaction& transaction,
+            std::string& fetch_error) {
+            std::uint64_t height = lookup.height;
+            std::string response;
+            if (!lookup.have_height) {
+                if (!rpc.Call(q512::BuildCargoHeightRequest(lookup.blockhash), response) ||
+                    !q512::ParseCargoHeightResponse(response, height)) {
+                    fetch_error = "block not found";
+                    return false;
+                }
+            }
+            response.clear();
+            if (!rpc.Call(q512::BuildCargoListRequest(height), response) ||
+                !q512::ParseCargoListResponse(response, lookup.txid, transaction)) {
+                fetch_error = "transaction not found";
+                return false;
+            }
+            return true;
+        });
+
     std::string error;
 
     if (!server.Start(config.socket, error)) {

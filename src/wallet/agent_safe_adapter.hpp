@@ -1,4 +1,5 @@
 #pragma once
+#include "wallet/cargo_read.hpp"
 #include "wallet/agent_safe_service.hpp"
 #include <cstdint>
 #include <functional>
@@ -25,6 +26,7 @@ public:
  bool AuthorizeAdmin(const std::string& token);
  AdapterLookupResult CheckAccess(const std::string& token,WalletCapability capability);
  AdapterLookupResult InspectProposal(const std::string& token,WalletCapability capability,const Hash256& id,ManagedProposal& proposal);
+ CargoReadStatus ReadCargo(const std::string& token,const Transaction& transaction,CargoReadResult& result);
  bool ReadInfo(const std::string& token,Network network,const std::vector<WalletOutput>& outputs,AgentSafeWalletInfo& info);
  bool Prepare(const std::string& token,const std::vector<WalletOutput>& outputs,const Bytes& recipient,Amount amount,std::uint64_t fee,std::uint64_t ttl,ManagedProposal& proposal);
  bool Prepare(const std::string& token,const std::vector<WalletOutput>& outputs,const Bytes& recipient,Amount amount,WalletFeePolicy fee_policy,std::uint64_t ttl,ManagedProposal& proposal);

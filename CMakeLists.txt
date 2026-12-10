@@ -109,6 +109,7 @@ if(Q512_ENABLE_AGENT_SAFE)
     target_sources(q512_core PRIVATE
         src/wallet/agent_safe_service.cpp
         src/wallet/agent_safe_adapter.cpp
+        src/wallet/cargo_read.cpp
         src/wallet/agent_safe_state.cpp
         src/wallet/agent_token_store.cpp
         src/wallet/agent_safe_ipc.cpp
@@ -603,6 +604,10 @@ add_test(NAME q512_authorization_artifact_tests COMMAND q512_authorization_artif
 add_executable(q512_agent_safe_ipc_tests tests/unit/agent_safe_ipc_tests.cpp)
 target_link_libraries(q512_agent_safe_ipc_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_ipc_tests COMMAND q512_agent_safe_ipc_tests)
+
+add_executable(q512_agent_safe_cargo_read_tests tests/unit/agent_safe_cargo_read_tests.cpp)
+target_link_libraries(q512_agent_safe_cargo_read_tests PRIVATE q512_core)
+add_test(NAME q512_agent_safe_cargo_read_tests COMMAND q512_agent_safe_cargo_read_tests)
 
 add_executable(q512_agent_safe_ipc_lifecycle_tests tests/unit/agent_safe_ipc_lifecycle_tests.cpp)
 target_link_libraries(q512_agent_safe_ipc_lifecycle_tests PRIVATE q512_core)

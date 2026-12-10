@@ -1,4 +1,6 @@
 #include "wallet/agent_safe_ipc.hpp"
+#include "core/serialize.hpp"
+#include <cctype>
 #include "core/address.hpp"
 #include "core/transaction_crypto.hpp"
 #include "crypto/hash.hpp"
@@ -56,6 +58,13 @@ const char* StableCode(const char* code,const char* message)
     if(c=="not_found")
         return "not_found";
 
+    /* v1.0.3 cargo.read codes */
+    if(c=="wallet_locked")return "wallet_locked";
+    if(c=="no_cargo")return "no_cargo";
+    if(c=="not_for_this_wallet")return "not_for_this_wallet";
+    if(c=="malformed_payload")return "malformed_payload";
+    if(c=="node_unavailable")return "node_unavailable";
+
     if(c=="invalid_state")
         return "invalid_state";
 
@@ -96,7 +105,8 @@ bool RequiredCapability(
        method=="wallet.history"||
        method=="tx.status"||
        method=="policy.get"||
-       method=="audit.read"){
+       method=="audit.read"||
+       method=="cargo.read"){
         capability=WalletCapability::Read;
         return true;
     }
@@ -190,6 +200,77 @@ if(access!=AdapterLookupResult::Ok)
         "internal_error",
         "request failed");
 
+if(m->s=="cargo.read"){
+        /* v1.0.3: decrypt cargo sent to this wallet. The plaintext is untrusted
+           data; it is returned as bytes, never interpreted. */
+        const J* txid_j=F(*z,"txid"); const J* bh_j=F(*z,"blockhash"); const J* h_j=F(*z,"height"); const J* tx_j=F(*z,"tx");
+        for (const auto& kv : z->o) {
+            if (kv.first != "txid" && kv.first != "blockhash" && kv.first != "height" && kv.first != "tx")
+                return Err(id->s,"schema","unexpected params");
+        }
+        const bool have_tx = tx_j != nullptr;
+        if (have_tx) {
+            if (txid_j || bh_j || h_j || tx_j->t != J::String) return Err(id->s,"schema","tx cannot be combined with txid/blockhash/height");
+        } else {
+            if (!txid_j || txid_j->t != J::String || txid_j->s.size() != 64 || ((bh_j != nullptr) == (h_j != nullptr)))
+                return Err(id->s,"schema","expected txid plus blockhash or height, or tx");
+            if (bh_j && (bh_j->t != J::String || bh_j->s.size() != 64)) return Err(id->s,"schema","invalid blockhash");
+        }
+        AgentSafeIpcServer::CargoLookup lookup;
+        if (have_tx) lookup.tx_hex = tx_j->s;
+        else {
+            lookup.txid = txid_j->s;
+            for (auto& c : lookup.txid) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (bh_j) lookup.blockhash = bh_j->s;
+            if (h_j) { if (!U(*h_j, lookup.height)) return Err(id->s,"schema","invalid height"); lookup.have_height = true; }
+        }
+        Transaction transaction;
+        std::string fetch_error;
+        if (have_tx) {
+            Bytes raw;
+            if (lookup.tx_hex.empty() || lookup.tx_hex.size() % 2 != 0) return Err(id->s,"malformed_payload","invalid tx hex");
+            for (std::size_t i = 0; i < lookup.tx_hex.size(); i += 2) {
+                unsigned v = 0;
+                for (int n = 0; n < 2; ++n) {
+                    const char c = lookup.tx_hex[i + n]; v <<= 4;
+                    if (c >= '0' && c <= '9') v |= (unsigned)(c - '0');
+                    else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+                    else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
+                    else return Err(id->s,"malformed_payload","invalid tx hex");
+                }
+                raw.push_back((Byte)v);
+            }
+            std::size_t raw_offset = 0; if (!DeserializeTransaction(raw, raw_offset, transaction) || raw_offset != raw.size() || SerializeTransaction(transaction) != raw) return Err(id->s,"malformed_payload","invalid transaction");
+        } else {
+            if (!cargo_fetcher_) return Err(id->s,"node_unavailable","node lookup unavailable");
+            if (!cargo_fetcher_(lookup, transaction, fetch_error)) return Err(id->s,"not_found","transaction not found");
+            const TxId got = TransactionId(transaction);
+            if (Hex(Bytes(got.begin(), got.end())) != lookup.txid) return Err(id->s,"not_found","transaction not found");
+        }
+        CargoReadResult result;
+        const CargoReadStatus status = adapter_.ReadCargo(token, transaction, result);
+        if (status != CargoReadStatus::Ok) return Err(id->s, CargoReadStatusCode(status), CargoReadStatusCode(status));
+        std::string body = "{\"txid\":\"" + Hex(Bytes(result.txid.begin(), result.txid.end())) +
+            "\",\"size\":" + std::to_string(result.size) +
+            ",\"format\":" + std::to_string(result.format) +
+            ",\"plaintext_hex\":\"" + Hex(result.plaintext) + "\"" +
+            ",\"utf8\":" + (result.utf8 ? "true" : "false");
+        if (result.utf8) {
+            std::string text; 
+            for (Byte b : result.plaintext) {
+                const char c = static_cast<char>(b);
+                if (c == '"' || c == '\\') { text += '\\'; text += c; }
+                else if (c == '\n') text += "\\n";
+                else if (c == '\r') text += "\\r";
+                else if (c == '\t') text += "\\t";
+                else text += c;
+            }
+            body += ",\"utf8_text\":\"" + text + "\"";
+        }
+        body += ",\"untrusted\":true}";
+        return Reply(id->s, true, body);
+    }
+    
 auto needOutputs=[&](std::vector<WalletOutput>&o){return outputs_&&outputs_(o);};if(m->s=="wallet.info"||m->s=="wallet.balance"||m->s=="wallet.history"){if(!Exact(*z,{}))return Err(id->s,"schema","unexpected params");std::vector<WalletOutput>o;AgentSafeWalletInfo i;if(!needOutputs(o))return Err(id->s,"internal_error","wallet outputs unavailable");if(!adapter_.ReadInfo(token,network_,o,i))return Err(id->s,"unauthorized","request denied");if(m->s=="wallet.balance")return Reply(id->s,true,"{\"confirmed\":"+std::to_string(i.balance.confirmed)+",\"spendable\":"+std::to_string(i.balance.spendable)+"}");if(m->s=="wallet.history")return Reply(id->s,true,"{\"count\":"+std::to_string(i.history.size())+"}");return Reply(id->s,true,"{\"address\":\""+E(i.address)+"\",\"ownership_commitment\":\""+Hex(i.ownership_commitment)+"\"}");}
 if(m->s=="tx.prepare"){
     const bool absolute=Exact(*z,{"recipient","amount","fee","ttl"});
