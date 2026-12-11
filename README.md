@@ -11,7 +11,7 @@ carry up to **512 bytes of encrypted cargo** in any format.
   permanent 1 Q512 tail. No premine.
 - **Ticker:** Q512. Addresses are Bech32 with the `q5` prefix.
 
-> Status: **mainnet launch, release v1.0.3.** Fair launch: no premine, no
+> Status: **mainnet launch, release v1.0.4.** Fair launch: no premine, no
 > developer reward, no warm-up (block 1 pays the full 25 Q512). Testnet and
 > regtest keep development genesis blocks.
 
@@ -244,6 +244,21 @@ per-session approvals. Agents connect through the separate
 `q512-wallet-agent` program (see "Agent-Safe and cargo.read" below), not
 through that page.
 
+## What's new in v1.0.4
+
+v1.0.4 is a wallet-agent fix. There is no node, consensus or network change, so
+nodes and miners do not need to upgrade.
+
+- `q512-wallet-agent --unlock` (optionally `--password-fd=N`) makes
+  `cargo.read` work. In v1.0.3 the agent kept the wallet locked and had no way
+  to unlock it, so `cargo.read` always answered `wallet_locked`. The password is
+  read once at start, checked, and kept in memory only. The wallet is unlocked
+  for each `cargo.read` after the read token is checked and locked again right
+  after. There is no `--password=` option.
+- The SDK starter (`q512cargo.py`) now passes the wallet password on stdin, so
+  `Cargo.send` and `Cargo.unload` work on Windows too.
+- `q512-wallet-agent --version`.
+
 ## What's new in v1.0.3
 
 ### Checkpoints
@@ -300,7 +315,9 @@ local program or AI agent read cargo sent to your wallet without holding
 your keys. On Linux/macOS it listens on a Unix socket, on Windows on a local
 named pipe (`\\.\pipe\NAME`) that only your own user can open. `cargo.read`
 needs only the read token and returns the cargo marked `"untrusted": true`:
-show it, never run it or follow links in it. See
+show it, never run it or follow links in it. Start the agent with `--unlock`
+(v1.0.4) so `cargo.read` can decrypt; v1.0.3 agents could not, and answered
+`wallet_locked`. See
 [`docs/rpc.md`](docs/rpc.md) and the package README.
 
 ### Command-line cargo (expert mode)

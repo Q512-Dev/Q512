@@ -27,5 +27,11 @@ reply = agent.cargo_read(txid="<64 hex>", height=1234)
 print(reply)           # result.plaintext_hex / utf8_text are untrusted data
 ```
 
-Use the Agent-Safe *read* token only. The wallet must be unlocked in the
-agent; `cargo.read` never takes a password.
+Use the Agent-Safe *read* token only. Start the agent with `--unlock` (v1.0.4)
+so it can decrypt: it reads the wallet password once at start (a prompt, or
+`--password-fd=0` on stdin), and unlocks the wallet only for each read.
+`cargo.read` itself never takes a password, and v1.0.3 agents (no `--unlock`)
+answer `wallet_locked`.
+
+`Cargo` passes the wallet password to `q512-wallet` on stdin (`--password-fd=0`),
+so it works the same on Linux, macOS and Windows.

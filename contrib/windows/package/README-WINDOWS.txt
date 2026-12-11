@@ -239,7 +239,13 @@ this folder:
 
     mkdir agent\tokens
     q512-wallet-agent.exe --wallet=my.q5w --socket=\\.\pipe\q512-agent ^
-        --token-dir=agent\tokens --audit=agent\audit.log
+        --token-dir=agent\tokens --audit=agent\audit.log --unlock
+
+--unlock asks for your wallet password once, at start (hidden prompt in the
+console), checks it, and keeps it in the agent's memory only. For scripts,
+pipe it in: --unlock --password-fd=0 with the password on stdin (never as a
+command-line argument; there is no --password=). Leave out --unlock and the
+agent never opens the wallet.
 
 It prints "Q512 wallet agent ready". It creates one token file per
 capability in agent\tokens (read.token, prepare.token, authorize.token,
@@ -252,6 +258,10 @@ instructions. The Python helper AgentSafe in contrib\cargo-templates\
 sdk-starter\q512cargo.py (in the
 Q512 source repository) speaks to the pipe; the request format is in
 docs\rpc.md in the source
-repository (https://github.com/Q512-Dev/Q512). The agent opens the wallet locked and has no unlock command,
-so while it reports wallet_locked=true, cargo.read answers wallet_locked.
+repository (https://github.com/Q512-Dev/Q512).
+
+With --unlock, the wallet is unlocked only for the moment of each cargo.read
+(after the read token is checked) and locked again straight after, so the
+agent shows wallet_locked=true while idle, and the read token still never
+holds keys or a password. Without --unlock, cargo.read answers wallet_locked.
 Stop the agent with Ctrl+C.

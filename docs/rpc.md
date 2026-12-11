@@ -81,13 +81,20 @@ Returns `{height, bestblockhash, synced, miningready, txcount, cargocount}`.
 `txcount` and `cargocount` describe the tip block and are 0 when the tip did
 not change from `tip` (or no `tip` was given).
 
-## Agent-Safe `cargo.read` (q512-wallet-agent, v1.0.3)
+## Agent-Safe `cargo.read` (q512-wallet-agent, v1.0.3; `--unlock` in v1.0.4)
 
 `cargo.read` runs in the wallet agent, not in q512d. q512d never returns cargo
 plaintext. The node only serves ciphertext (`listcargo` / `getblock`), and the
 agent decrypts it with the wallet's ML-KEM key.
 
-- Capability: `read`. The wallet must be unlocked.
+- Capability: `read`. The agent needs the wallet password to decrypt, so start it
+  with `--unlock` (v1.0.4): it reads the password once at start (hidden prompt,
+  or `--password-fd=N` / `--password-fd=0` for scripts), checks it, keeps it in
+  memory only, unlocks the wallet for each `cargo.read` after the token check,
+  and locks it again right after, on every path. There is no `--password=`
+  option, the password is never sent over the socket or pipe, and it is never
+  logged. Without `--unlock` (and in v1.0.3, which has no such option) the
+  wallet stays locked and the answer is `wallet_locked`.
 - Params: either `{"tx":"<raw tx hex>"}`, or `{"txid":"<64 hex>","height":N}`,
   or `{"txid":"<64 hex>","blockhash":"<64 hex>"}`. With the txid forms, the agent
   fetches the transaction from the local node and checks the txid.

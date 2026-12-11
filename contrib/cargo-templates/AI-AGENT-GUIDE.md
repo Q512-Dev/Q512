@@ -18,6 +18,8 @@ cargo to any address. That includes attackers.
 6. **Use the least capability.** Reading cargo needs only the Agent-Safe
    `read` token. Never give an agent that reads cargo `authorize`/`submit` tokens
    unless a human approves each spend.
+   The agent's operator starts it with `--unlock` (v1.0.4) so `cargo.read` can
+   decrypt; the agent never gives the reader the password or any key.
    Where to connect: on Linux/macOS the agent listens on an AF_UNIX socket
    (`--socket=PATH`, e.g. `~/.q512/agent/agent.sock`); on Windows it is a
    local named pipe (`--socket=\\.\pipe\NAME`, e.g. `\\.\pipe\q512-agent`).
