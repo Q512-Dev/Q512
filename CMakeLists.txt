@@ -309,7 +309,8 @@ endif()
 add_executable(q512d src/node/main.cpp)
 target_link_libraries(q512d PRIVATE q512_core)
 
-if(Q512_BUILD_TEST_SUITE)
+# Spawns q512d with fork/exec/prctl, so it is POSIX-only.
+if(Q512_BUILD_TEST_SUITE AND NOT WIN32)
     add_executable(q512_live_encrypted_ai_payload_tests
         tests/integration/live_encrypted_ai_payload_tests.cpp
         src/miner/miner.cpp
@@ -320,6 +321,8 @@ if(Q512_BUILD_TEST_SUITE)
         COMMAND q512_live_encrypted_ai_payload_tests $<TARGET_FILE:q512d>)
     set_tests_properties(q512_live_encrypted_ai_payload_tests PROPERTIES
         LABELS "integration;crypto")
+elseif(Q512_BUILD_TEST_SUITE)
+    message(STATUS "q512_live_encrypted_ai_payload_tests: POSIX-only (fork/exec/prctl process harness); not built on Windows")
 endif()
 
 # Reproduces the launch genesis nonce search; not installed or packaged.
@@ -370,7 +373,12 @@ if(Q512_BUILD_TEST_SUITE)
         src/pool/sharechain_protocol.cpp)
     target_link_libraries(q512_sharechain_tests PRIVATE q512_core)
     add_test(NAME q512_sharechain_tests COMMAND q512_sharechain_tests)
+endif()
 
+# These two drive q512d, q512-p2q512 and the miner as child processes with
+# fork/exec/prctl, so they are POSIX-only. The pool code itself builds and its
+# unit coverage (q512_sharechain_tests) runs on Windows.
+if(Q512_BUILD_TEST_SUITE AND NOT WIN32)
     add_executable(q512_p2q512_external_miner_tests
         tests/integration/p2q512_external_miner_tests.cpp
         src/pool/stratum_protocol.cpp
@@ -398,12 +406,17 @@ if(Q512_BUILD_TEST_SUITE)
             $<TARGET_FILE:q512d> $<TARGET_FILE:q512-p2q512>)
     set_tests_properties(q512_p2q512_sharechain_integration_tests PROPERTIES
         LABELS "integration;mining;p2q512")
+elseif(Q512_BUILD_TEST_SUITE)
+    message(STATUS "q512_p2q512_external_miner_tests, q512_p2q512_sharechain_integration_tests: POSIX-only (fork/exec/prctl process harness); not built on Windows")
 endif()
 
-if(Q512_BUILD_TEST_SUITE)
+# Measurement tool (not a test); pins threads with Linux sched_setaffinity.
+if(Q512_BUILD_TEST_SUITE AND NOT WIN32)
     add_executable(q512_randomx_scaling_measurement
         tests/tools/randomx_scaling_measurement.cpp)
     target_link_libraries(q512_randomx_scaling_measurement PRIVATE q512_core)
+elseif(Q512_BUILD_TEST_SUITE)
+    message(STATUS "q512_randomx_scaling_measurement: Linux-only tool (CPU affinity); not built on Windows")
 endif()
 
 add_executable(q512-wallet

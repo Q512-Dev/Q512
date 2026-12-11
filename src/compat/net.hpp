@@ -91,7 +91,11 @@ inline int TranslateError(int wsa_error, bool connecting = false) noexcept
     case WSAEMSGSIZE: return EMSGSIZE;
     case WSAENETUNREACH: return ENETUNREACH;
     case WSAEHOSTUNREACH: return EHOSTUNREACH;
-    case WSAEAFNOSUPPORT: return EAFNOSUPPORT;
+    case WSAEAFNOSUPPORT:
+    case WSAEPFNOSUPPORT:
+    case WSAESOCKTNOSUPPORT: return EAFNOSUPPORT;
+    case WSAEPROTONOSUPPORT: return EPROTONOSUPPORT;
+    case WSAENOPROTOOPT: return ENOPROTOOPT;
     case WSAEMFILE: return EMFILE;
     case WSAENOBUFS: return ENOBUFS;
     default: return EIO;
@@ -382,6 +386,20 @@ inline bool SetIoTimeouts(int fd, int timeout_milliseconds) noexcept
     timeout.tv_usec = (timeout_milliseconds % 1000) * 1000;
     return ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0 &&
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+#endif
+}
+
+// Receive timeout only (SO_RCVTIMEO): a blocked recv() gives up after this.
+inline bool SetReceiveTimeout(int fd, int timeout_milliseconds) noexcept
+{
+#ifdef _WIN32
+    const DWORD timeout = static_cast<DWORD>(timeout_milliseconds);
+    return SetSockOpt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
+#else
+    timeval timeout{};
+    timeout.tv_sec = timeout_milliseconds / 1000;
+    timeout.tv_usec = (timeout_milliseconds % 1000) * 1000;
+    return ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0;
 #endif
 }
 

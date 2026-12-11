@@ -1,7 +1,6 @@
 #include "test_require.hpp"
+#include "compat/net.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 
 #include <algorithm>
 #include <array>

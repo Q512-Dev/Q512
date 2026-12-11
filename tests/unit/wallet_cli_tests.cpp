@@ -11,8 +11,17 @@
 #include <fcntl.h>
 #include <fstream>
 #include <limits>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <iostream>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 using namespace q512;
 
@@ -20,13 +29,24 @@ namespace {
 std::string Hex(const Bytes& bytes) { static constexpr char digits[] = "0123456789abcdef"; std::string result; for (Byte byte : bytes) { result.push_back(digits[byte >> 4]); result.push_back(digits[byte & 15]); } return result; }
 bool ReadPasswordValue(const std::string& input, std::string& password, bool& fd_open)
 {
+#ifdef _WIN32
+    int descriptors[2];Q512_REQUIRE(_pipe(descriptors,4096,_O_BINARY)==0);std::size_t offset=0;while(offset<input.size()){const auto count=_write(descriptors[1],input.data()+offset,static_cast<unsigned>(input.size()-offset));Q512_REQUIRE(count>0);offset+=static_cast<std::size_t>(count);}Q512_REQUIRE(_close(descriptors[1])==0);const bool result=wallet_cli::ReadPasswordFromFd(descriptors[0],password);fd_open=_get_osfhandle(descriptors[0])!=-1;Q512_REQUIRE(_close(descriptors[0])==0);return result;
+#else
     int descriptors[2];Q512_REQUIRE(pipe(descriptors)==0);std::size_t offset=0;while(offset<input.size()){const auto count=write(descriptors[1],input.data()+offset,input.size()-offset);Q512_REQUIRE(count>0);offset+=static_cast<std::size_t>(count);}Q512_REQUIRE(close(descriptors[1])==0);const bool result=wallet_cli::ReadPasswordFromFd(descriptors[0],password);fd_open=fcntl(descriptors[0],F_GETFD)!=-1;Q512_REQUIRE(close(descriptors[0])==0);return result;
+#endif
 }
 void TestPasswordAbsentFromArgv()
 {
+#ifdef _WIN32
+    // This check forks the wallet binary and reads /proc/<pid>/cmdline, which
+    // Windows does not have. ParseArguments rejecting --password= (checked in
+    // main) covers the same rule on every platform.
+    std::cout << "argv inspection uses fork and /proc; skipping on Windows\n";
+#else
     char executable_buffer[4096];const auto executable_size=readlink("/proc/self/exe",executable_buffer,sizeof(executable_buffer)-1);Q512_REQUIRE(executable_size>0);executable_buffer[executable_size]='\0';const std::filesystem::path wallet_program=std::filesystem::path(executable_buffer).parent_path()/"q512-wallet";Q512_REQUIRE(std::filesystem::exists(wallet_program));
     const std::string root="/tmp/q512-wallet-cli-argv-"+std::to_string(static_cast<long long>(getpid()));std::filesystem::remove_all(root);std::filesystem::create_directories(root);int descriptors[2];Q512_REQUIRE(pipe(descriptors)==0);const pid_t child=fork();Q512_REQUIRE(child>=0);if(child==0){close(descriptors[1]);const std::string wallet_argument="--wallet="+root+"/wallet.q5w";const std::string fd_argument="--password-fd="+std::to_string(descriptors[0]);const int null_fd=open("/dev/null",O_WRONLY);if(null_fd>=0){dup2(null_fd,STDOUT_FILENO);dup2(null_fd,STDERR_FILENO);close(null_fd);}execl(wallet_program.c_str(),wallet_program.c_str(),"create",wallet_argument.c_str(),fd_argument.c_str(),"--network=regtest",static_cast<char*>(nullptr));_exit(127);}close(descriptors[0]);
     std::string command_line;for(unsigned attempt=0;attempt<100;++attempt){std::ifstream input("/proc/"+std::to_string(static_cast<long long>(child))+"/cmdline",std::ios::binary);command_line.assign(std::istreambuf_iterator<char>(input),{});if(command_line.find("--password-fd=")!=std::string::npos)break;usleep(10000);}static constexpr char password[]="subprocess-only-value\n";Q512_REQUIRE(command_line.find("--password-fd=")!=std::string::npos);Q512_REQUIRE(command_line.find("subprocess-only-value")==std::string::npos);Q512_REQUIRE(write(descriptors[1],password,sizeof(password)-1)==static_cast<ssize_t>(sizeof(password)-1));Q512_REQUIRE(close(descriptors[1])==0);int status=0;Q512_REQUIRE(waitpid(child,&status,0)==child);Q512_REQUIRE(WIFEXITED(status)&&WEXITSTATUS(status)==0);std::filesystem::remove_all(root);
+#endif
 }
 }
 
@@ -65,7 +85,11 @@ int main()
     Q512_REQUIRE(outputs.size() == 2 && outputs[0].confirmations == 6 && balance.confirmed == 1400 && balance.spendable == 900);
     Q512_REQUIRE(!wallet_cli::ParseListUnspentResponse("{\"error\":\"failed\"}", commitment, outputs, balance));
 
+    #ifdef _WIN32
+    const std::string root = (std::filesystem::temp_directory_path() / ("q512-wallet-cli-" + std::to_string(static_cast<unsigned long long>(GetCurrentProcessId())))).string();
+#else
     const std::string root = "/tmp/q512-wallet-cli-" + std::to_string(static_cast<long long>(getpid()));
+#endif
     std::filesystem::create_directories(root);
     Wallet wallet; Q512_REQUIRE(wallet.Create(root + "/wallet.q5w", "correct password"));
     wallet.Lock(); Q512_REQUIRE(!wallet.Unlock("wrong password"));

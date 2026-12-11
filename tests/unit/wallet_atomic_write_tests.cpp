@@ -5,14 +5,52 @@
 #include <csignal>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <string>
-#include <sys/resource.h>
 #include <sys/stat.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
 #include <unistd.h>
+#endif
 
 namespace {
 
 using namespace q512;
+
+unsigned long ProcessId()
+{
+#ifdef _WIN32
+    return static_cast<unsigned long>(GetCurrentProcessId());
+#else
+    return static_cast<unsigned long>(getpid());
+#endif
+}
+
+// Windows only lets elevated users or Developer Mode create symlinks. When
+// that is not available the symlink cases are reported and skipped; the
+// plain save/reopen path still runs.
+bool TryCreateSymlink(
+    const std::filesystem::path& target,
+    const std::filesystem::path& link)
+{
+    std::error_code error;
+    std::filesystem::create_symlink(target, link, error);
+#ifdef _WIN32
+    if (error) {
+        std::cout << "symlink creation unavailable on this Windows account ("
+                  << error.message() << "); skipping symlink case\n";
+        return false;
+    }
+#endif
+    Q512_REQUIRE(!error);
+    return true;
+}
 
 std::string Read(const std::filesystem::path& path)
 {
@@ -70,21 +108,27 @@ void TestNormalSaveAndPredictableSymlink(
     Wallet wallet;
     Q512_REQUIRE(wallet.Create(wallet_path.string(), "password"));
     Write(sentinel_path, sentinel);
-    std::error_code error;
-    std::filesystem::create_symlink(
-        sentinel_path, predictable_temp, error);
-    Q512_REQUIRE(!error);
+    const bool linked = TryCreateSymlink(sentinel_path, predictable_temp);
 
     Q512_REQUIRE(wallet.ReplaceHistory({Record(1)}, "password"));
     Q512_REQUIRE(Read(sentinel_path) == sentinel);
-    Q512_REQUIRE(std::filesystem::is_symlink(predictable_temp));
+    if (linked) {
+        Q512_REQUIRE(std::filesystem::is_symlink(predictable_temp));
+    }
     Q512_REQUIRE(TemporaryFileCount(
         root, wallet_path.filename().string()) == 0);
 
+#ifdef _WIN32
+    // POSIX mode bits do not exist on Windows; the wallet file's access is
+    // governed by the profile directory ACL. Check it is a regular file.
+    Q512_REQUIRE(std::filesystem::is_regular_file(
+        std::filesystem::symlink_status(wallet_path)));
+#else
     struct stat wallet_stat{};
     Q512_REQUIRE(lstat(wallet_path.c_str(), &wallet_stat) == 0);
     Q512_REQUIRE(S_ISREG(wallet_stat.st_mode));
     Q512_REQUIRE((wallet_stat.st_mode & 0777) == 0600);
+#endif
 
     wallet.Close();
     Q512_REQUIRE(wallet.Open(wallet_path.string()));
@@ -103,10 +147,9 @@ void TestDestinationSymlink(const std::filesystem::path& root)
     Q512_REQUIRE(wallet.Create(wallet_path.string(), "password"));
     Write(sentinel_path, sentinel);
     Q512_REQUIRE(std::filesystem::remove(wallet_path));
-    std::error_code error;
-    std::filesystem::create_symlink(
-        sentinel_path, wallet_path, error);
-    Q512_REQUIRE(!error);
+    if (!TryCreateSymlink(sentinel_path, wallet_path)) {
+        return;
+    }
 
     Q512_REQUIRE(!wallet.ReplaceHistory({Record(2)}, "password"));
     Q512_REQUIRE(Read(sentinel_path) == sentinel);
@@ -124,6 +167,12 @@ void TestPreRenameFailurePreservesOriginal(
     Q512_REQUIRE(wallet.Create(wallet_path.string(), "password"));
     const std::string original = Read(wallet_path);
 
+#ifdef _WIN32
+    // The failure is injected with RLIMIT_FSIZE, which Windows does not have.
+    std::cout << "RLIMIT_FSIZE is POSIX-only; skipping pre-rename failure "
+                 "injection on Windows\n";
+    static_cast<void>(original);
+#else
     rlimit previous_limit{};
     Q512_REQUIRE(getrlimit(RLIMIT_FSIZE, &previous_limit) == 0);
     struct sigaction previous_action{};
@@ -149,6 +198,7 @@ void TestPreRenameFailurePreservesOriginal(
     Q512_REQUIRE(reopened.Open(wallet_path.string()));
     Q512_REQUIRE(reopened.Unlock("password"));
     Q512_REQUIRE(reopened.History().empty());
+#endif
 }
 
 } // namespace
@@ -157,7 +207,7 @@ int main()
 {
     const auto root = std::filesystem::temp_directory_path() /
         ("q512-wallet-atomic-write-" +
-         std::to_string(static_cast<long long>(getpid())));
+         std::to_string(ProcessId()));
     std::error_code error;
     std::filesystem::remove_all(root, error);
     Q512_REQUIRE(std::filesystem::create_directories(root));

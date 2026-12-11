@@ -1,4 +1,5 @@
 #include "test_require.hpp"
+#include "compat/net.hpp"
 
 #include "chain/block.hpp"
 #include "consensus/genesis.hpp"
@@ -22,7 +23,6 @@
 #include <limits>
 #include <mutex>
 #include <string>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -53,6 +53,10 @@ std::uint64_t Milliseconds(Clock::duration duration)
 
 std::size_t ResidentKiB()
 {
+#ifdef _WIN32
+    // Resident-size reporting reads /proc/self/statm; not available here.
+    return 0;
+#else
     std::ifstream statm("/proc/self/statm");
     std::size_t pages = 0;
     std::size_t resident = 0;
@@ -63,6 +67,7 @@ std::size_t ResidentKiB()
     return page_size > 0
         ? resident * static_cast<std::size_t>(page_size) / 1024
         : 0;
+#endif
 }
 
 Bytes OwnerScript(const KeyPair& keypair)
@@ -142,7 +147,7 @@ int main()
 {
     const std::filesystem::path path =
         std::filesystem::temp_directory_path() /
-        ("q512-capacity-" + std::to_string(getpid()));
+        ("q512-capacity-" + std::to_string(q512::net::TestProcessId()));
     std::error_code error;
     std::filesystem::remove_all(path, error);
 

@@ -1,6 +1,5 @@
 #include "test_require.hpp"
 
-#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -12,13 +11,11 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <netinet/in.h>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -32,6 +29,7 @@
 #include "node/block_processor.hpp"
 #include "node/db.hpp"
 #include "node/p2p.hpp"
+#include "compat/net.hpp"
 
 using namespace q512;
 
@@ -41,7 +39,7 @@ constexpr unsigned IPV4_CHURN_CYCLES = 8;
 constexpr unsigned IPV6_CHURN_CYCLES = 3;
 constexpr std::size_t IPV4_BLOCK_COUNT = 12;
 constexpr std::size_t IPV6_BLOCK_COUNT = 8;
-constexpr auto WAIT_TIMEOUT = std::chrono::minutes(4);
+constexpr auto SOAK_WAIT_TIMEOUT = std::chrono::minutes(4);
 constexpr auto STOP_TIMEOUT = std::chrono::seconds(15);
 
 enum class NetworkFamily
@@ -101,28 +99,33 @@ void Require(bool condition, const std::string& message)
 
 IPv6LoopbackStatus CheckIPv6Loopback()
 {
-    const int fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    const int fd = q512::net::Socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
 
     if (fd < 0) {
         return
             errno == EAFNOSUPPORT ||
             errno == EPROTONOSUPPORT ||
+#ifdef EPFNOSUPPORT
             errno == EPFNOSUPPORT ||
-            errno == ESOCKTNOSUPPORT
+#endif
+#ifdef ESOCKTNOSUPPORT
+            errno == ESOCKTNOSUPPORT ||
+#endif
+            false
             ? IPv6LoopbackStatus::Unavailable
             : IPv6LoopbackStatus::Error;
     }
 
     int enabled = 1;
 
-    if (setsockopt(
+    if (q512::net::SetSockOpt(
             fd,
             IPPROTO_IPV6,
             IPV6_V6ONLY,
             &enabled,
             sizeof(enabled)) < 0) {
         const int error = errno;
-        close(fd);
+        q512::net::Close(fd);
         return error == ENOPROTOOPT
             ? IPv6LoopbackStatus::Unavailable
             : IPv6LoopbackStatus::Error;
@@ -132,12 +135,12 @@ IPv6LoopbackStatus CheckIPv6Loopback()
     address.sin6_family = AF_INET6;
     address.sin6_addr = in6addr_loopback;
 
-    if (bind(
+    if (q512::net::Bind(
             fd,
             reinterpret_cast<const sockaddr*>(&address),
             sizeof(address)) < 0) {
         const int error = errno;
-        close(fd);
+        q512::net::Close(fd);
         return
             error == EADDRNOTAVAIL ||
             error == EAFNOSUPPORT
@@ -145,7 +148,7 @@ IPv6LoopbackStatus CheckIPv6Loopback()
             : IPv6LoopbackStatus::Error;
     }
 
-    close(fd);
+    q512::net::Close(fd);
     return IPv6LoopbackStatus::Available;
 }
 
@@ -154,6 +157,22 @@ class TemporaryRoot
 public:
     explicit TemporaryRoot(const std::string& family)
     {
+#ifdef _WIN32
+        // No mkdtemp on Windows: create a fresh directory with a random
+        // suffix under the user's temp directory, failing if it exists.
+        std::random_device random;
+        bool created = false;
+        for (unsigned attempt = 0; attempt < 16 && !created; ++attempt) {
+            std::ostringstream name;
+            name << "q512-soak-" << family << '-'
+                 << q512::net::TestProcessId() << '-' << std::hex
+                 << random();
+            path_ = std::filesystem::temp_directory_path() / name.str();
+            std::error_code error;
+            created = std::filesystem::create_directory(path_, error);
+        }
+        Require(created, "unable to create temporary root");
+#else
         std::string pattern =
             "/tmp/q512-soak-" + family + "-XXXXXX";
         std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -162,6 +181,7 @@ public:
         char* created = mkdtemp(buffer.data());
         Require(created != nullptr, "unable to create temporary root");
         path_ = created;
+#endif
     }
 
     ~TemporaryRoot()
@@ -505,7 +525,7 @@ void WaitUntil(
     const TestNode& node1,
     const TestNode& node2,
     Predicate predicate,
-    std::chrono::steady_clock::duration timeout = WAIT_TIMEOUT)
+    std::chrono::steady_clock::duration timeout = SOAK_WAIT_TIMEOUT)
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
 
@@ -620,7 +640,7 @@ std::uint16_t FindFreePort(
     for (unsigned attempt = 0; attempt < 64; ++attempt) {
         const int address_family =
             family == NetworkFamily::IPv4 ? AF_INET : AF_INET6;
-        const int fd = socket(address_family, SOCK_STREAM, IPPROTO_TCP);
+        const int fd = q512::net::Socket(address_family, SOCK_STREAM, IPPROTO_TCP);
 
         if (fd < 0) {
             break;
@@ -629,13 +649,13 @@ std::uint16_t FindFreePort(
         int enabled = 1;
 
         if (address_family == AF_INET6 &&
-            setsockopt(
+            q512::net::SetSockOpt(
                 fd,
                 IPPROTO_IPV6,
                 IPV6_V6ONLY,
                 &enabled,
                 sizeof(enabled)) < 0) {
-            close(fd);
+            q512::net::Close(fd);
             break;
         }
 
@@ -655,13 +675,13 @@ std::uint16_t FindFreePort(
             length = sizeof(*address);
         }
 
-        if (bind(
+        if (q512::net::Bind(
                 fd,
                 reinterpret_cast<const sockaddr*>(&storage),
                 length) == 0) {
             socklen_t actual_length = length;
 
-            if (getsockname(
+            if (q512::net::GetSockName(
                     fd,
                     reinterpret_cast<sockaddr*>(&storage),
                     &actual_length) == 0) {
@@ -676,7 +696,7 @@ std::uint16_t FindFreePort(
                         reinterpret_cast<sockaddr_in6*>(&storage)->sin6_port);
                 }
 
-                close(fd);
+                q512::net::Close(fd);
 
                 bool duplicate = false;
 
@@ -697,7 +717,7 @@ std::uint16_t FindFreePort(
             }
         }
 
-        close(fd);
+        q512::net::Close(fd);
     }
 
     Fail("unable to select a free " + FamilyName(family) + " port");
@@ -707,7 +727,7 @@ int OpenRawConnection(NetworkFamily family, std::uint16_t port)
 {
     const int address_family =
         family == NetworkFamily::IPv4 ? AF_INET : AF_INET6;
-    const int fd = socket(address_family, SOCK_STREAM, IPPROTO_TCP);
+    const int fd = q512::net::Socket(address_family, SOCK_STREAM, IPPROTO_TCP);
 
     if (fd < 0) {
         return -1;
@@ -731,11 +751,11 @@ int OpenRawConnection(NetworkFamily family, std::uint16_t port)
         length = sizeof(*address);
     }
 
-    if (connect(
+    if (q512::net::Connect(
             fd,
             reinterpret_cast<const sockaddr*>(&storage),
             length) < 0) {
-        close(fd);
+        q512::net::Close(fd);
         return -1;
     }
 
@@ -950,7 +970,7 @@ void RunLinearSoak(NetworkFamily family)
         *node2,
         [&]() { return node1->PeerCount() >= 1; },
         std::chrono::seconds(10));
-    close(raw_fd);
+    q512::net::Close(raw_fd);
     WaitUntil(
         "raw peer removed",
         family,

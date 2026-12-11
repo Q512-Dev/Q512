@@ -1,9 +1,6 @@
 #include "test_require.hpp"
+#include "compat/net.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <cstring>
@@ -91,22 +88,21 @@ struct RawPeer
 
     bool Connect(std::uint16_t port)
     {
-        fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        fd = q512::net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (fd < 0) return false;
-        timeval timeout{5, 0};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        q512::net::SetReceiveTimeout(fd, 5000);
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_port = htons(port);
         inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-        return connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+        return q512::net::Connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
     }
 
     bool SendAll(const std::uint8_t* data, std::size_t size)
     {
         std::size_t sent = 0;
         while (sent < size) {
-            const ssize_t n = send(fd, data + sent, size - sent, MSG_NOSIGNAL);
+            const ssize_t n = q512::net::Send(fd, data + sent, size - sent, MSG_NOSIGNAL);
             if (n <= 0) return false;
             sent += static_cast<std::size_t>(n);
         }
@@ -117,7 +113,7 @@ struct RawPeer
     {
         std::size_t got = 0;
         while (got < size) {
-            const ssize_t n = recv(fd, data + got, size - got, 0);
+            const ssize_t n = q512::net::Recv(fd, data + got, size - got, 0);
             if (n <= 0) return false;
             got += static_cast<std::size_t>(n);
         }
@@ -160,8 +156,8 @@ struct RawPeer
     void Close()
     {
         if (fd >= 0) {
-            shutdown(fd, SHUT_RDWR);
-            close(fd);
+            q512::net::Shutdown(fd, SHUT_RDWR);
+            q512::net::Close(fd);
             fd = -1;
         }
     }
@@ -185,7 +181,7 @@ int main()
     Q512_REQUIRE(!IsValidSubver(std::string("caf\xc3\xa9")));
 
     const std::uint16_t base =
-        static_cast<std::uint16_t>(44000 + (getpid() % 7000) * 3);
+        static_cast<std::uint16_t>(44000 + (q512::net::TestProcessId() % 7000) * 3);
     const std::uint16_t port_a = base;
     const std::uint16_t port_b = static_cast<std::uint16_t>(base + 1);
 

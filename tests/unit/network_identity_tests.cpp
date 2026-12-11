@@ -1,4 +1,5 @@
 #include "test_require.hpp"
+#include "compat/net.hpp"
 
 #include "chain/chain.hpp"
 #include "consensus/genesis.hpp"
@@ -6,35 +7,31 @@
 #include "node/db.hpp"
 #include "node/p2p.hpp"
 
-#include <arpa/inet.h>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 
 namespace {
 
 std::uint16_t FreePort()
 {
-    const int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    const int fd = q512::net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Q512_REQUIRE(fd >= 0);
     sockaddr_in address{};
     address.sin_family = AF_INET;
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = 0;
-    Q512_REQUIRE(bind(fd,
+    Q512_REQUIRE(q512::net::Bind(fd,
         reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0);
     socklen_t length = sizeof(address);
-    Q512_REQUIRE(getsockname(fd,
+    Q512_REQUIRE(q512::net::GetSockName(fd,
         reinterpret_cast<sockaddr*>(&address), &length) == 0);
     const std::uint16_t port = ntohs(address.sin_port);
-    close(fd);
+    q512::net::Close(fd);
     Q512_REQUIRE(port != 8333);
     return port;
 }
@@ -134,7 +131,7 @@ int main()
     Q512_REQUIRE(mainnet.default_p2p_port != 8333);
 
     const auto root = std::filesystem::temp_directory_path() /
-        ("q512-network-identity-" + std::to_string(getpid()));
+        ("q512-network-identity-" + std::to_string(q512::net::TestProcessId()));
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
     std::filesystem::create_directories(root, ec);

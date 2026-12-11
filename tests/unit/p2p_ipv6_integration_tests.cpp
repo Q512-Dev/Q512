@@ -1,15 +1,11 @@
 #include "test_require.hpp"
 
-#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "chain/block.hpp"
@@ -22,6 +18,7 @@
 #include "node/block_processor.hpp"
 #include "node/db.hpp"
 #include "node/p2p.hpp"
+#include "compat/net.hpp"
 
 using namespace q512;
 
@@ -37,7 +34,7 @@ enum class IPv6LoopbackStatus
 IPv6LoopbackStatus CheckIPv6Loopback()
 {
     const int fd =
-        socket(
+        q512::net::Socket(
             AF_INET6,
             SOCK_STREAM,
             IPPROTO_TCP);
@@ -46,22 +43,27 @@ IPv6LoopbackStatus CheckIPv6Loopback()
         return
             errno == EAFNOSUPPORT ||
             errno == EPROTONOSUPPORT ||
+#ifdef EPFNOSUPPORT
             errno == EPFNOSUPPORT ||
-            errno == ESOCKTNOSUPPORT
+#endif
+#ifdef ESOCKTNOSUPPORT
+            errno == ESOCKTNOSUPPORT ||
+#endif
+            false
             ? IPv6LoopbackStatus::Unavailable
             : IPv6LoopbackStatus::Error;
     }
 
     int enabled = 1;
 
-    if (setsockopt(
+    if (q512::net::SetSockOpt(
             fd,
             IPPROTO_IPV6,
             IPV6_V6ONLY,
             &enabled,
             sizeof(enabled)) < 0) {
         const int error = errno;
-        close(fd);
+        q512::net::Close(fd);
 
         return error == ENOPROTOOPT
             ? IPv6LoopbackStatus::Unavailable
@@ -72,13 +74,13 @@ IPv6LoopbackStatus CheckIPv6Loopback()
     address.sin6_family = AF_INET6;
     address.sin6_addr = in6addr_loopback;
 
-    if (bind(
+    if (q512::net::Bind(
             fd,
             reinterpret_cast<const sockaddr*>(
                 &address),
             sizeof(address)) < 0) {
         const int error = errno;
-        close(fd);
+        q512::net::Close(fd);
 
         return
             error == EADDRNOTAVAIL ||
@@ -87,7 +89,7 @@ IPv6LoopbackStatus CheckIPv6Loopback()
             : IPv6LoopbackStatus::Error;
     }
 
-    close(fd);
+    q512::net::Close(fd);
     return IPv6LoopbackStatus::Available;
 }
 
@@ -213,15 +215,15 @@ int main()
 
     const std::uint16_t port1 =
         static_cast<std::uint16_t>(
-            52000 + (getpid() % 6000) * 2);
+            52000 + (q512::net::TestProcessId() % 6000) * 2);
     const std::uint16_t port2 = port1 + 1;
 
     const std::string path1 =
         "test-p2p-ipv6-node1-" +
-        std::to_string(getpid());
+        std::to_string(q512::net::TestProcessId());
     const std::string path2 =
         "test-p2p-ipv6-node2-" +
-        std::to_string(getpid());
+        std::to_string(q512::net::TestProcessId());
 
     std::filesystem::remove_all(path1);
     std::filesystem::remove_all(path2);

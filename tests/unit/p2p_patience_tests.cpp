@@ -4,6 +4,7 @@
  * for headers while behind counts as "still syncing" for inbound eviction.
  */
 #include "test_require.hpp"
+#include "compat/net.hpp"
 
 #include "chain/block.hpp"
 #include "chain/chain.hpp"
@@ -16,7 +17,6 @@
 #include "node/p2p.hpp"
 #include "node/sync.hpp"
 
-#include <arpa/inet.h>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -25,10 +25,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <netinet/in.h>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 
 using namespace q512;
 
@@ -82,25 +79,25 @@ struct RawPeer
     int fd{-1};
     bool Connect(std::uint16_t port, const char* source = nullptr)
     {
-        fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        fd = q512::net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (fd < 0) return false;
         if (source != nullptr) {
             sockaddr_in local{};
             local.sin_family = AF_INET;
             inet_pton(AF_INET, source, &local.sin_addr);
-            if (bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) return false;
+            if (q512::net::Bind(fd, reinterpret_cast<const sockaddr*>(&local), sizeof(local)) != 0) return false;
         }
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_port = htons(port);
         inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
-        return connect(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0;
+        return q512::net::Connect(fd, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0;
     }
     bool SendAll(const std::uint8_t* d, std::size_t n)
     {
         std::size_t s = 0;
         while (s < n) {
-            const ssize_t r = send(fd, d + s, n - s, MSG_NOSIGNAL);
+            const ssize_t r = q512::net::Send(fd, d + s, n - s, MSG_NOSIGNAL);
             if (r <= 0) return false;
             s += r;
         }
@@ -110,7 +107,7 @@ struct RawPeer
     {
         std::size_t s = 0;
         while (s < n) {
-            const ssize_t r = recv(fd, d + s, n - s, 0);
+            const ssize_t r = q512::net::Recv(fd, d + s, n - s, 0);
             if (r <= 0) return false;
             s += r;
         }
@@ -139,17 +136,16 @@ struct RawPeer
     bool ClosedByServer(std::chrono::milliseconds timeout)
     {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
-        timeval tv{0, 50'000};
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        q512::net::SetReceiveTimeout(fd, 50);
         std::uint8_t buffer[65536];
         while (std::chrono::steady_clock::now() < deadline) {
-            const ssize_t got = recv(fd, buffer, sizeof(buffer), 0);
+            const ssize_t got = q512::net::Recv(fd, buffer, sizeof(buffer), 0);
             if (got == 0) return true;
-            if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return true;
+            if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ETIMEDOUT) return true;
         }
         return false;
     }
-    void Close() { if (fd >= 0) { shutdown(fd, SHUT_RDWR); close(fd); fd = -1; } }
+    void Close() { if (fd >= 0) { q512::net::Shutdown(fd, SHUT_RDWR); q512::net::Close(fd); fd = -1; } }
 };
 
 Bytes Hello(std::uint64_t height)
@@ -211,7 +207,7 @@ bool WaitFor(const std::function<bool()>& f, std::chrono::milliseconds t = std::
 
 int main()
 {
-    const std::uint16_t base = static_cast<std::uint16_t>(46000 + (getpid() % 3000) * 2);
+    const std::uint16_t base = static_cast<std::uint16_t>(46000 + (q512::net::TestProcessId() % 3000) * 2);
 
     /* 1. Stall patience: server is at height 6. A silent peer that said it is
           at height 0 gets the long limit; a silent peer at our height the
