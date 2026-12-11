@@ -60,9 +60,8 @@ int Connect(std::uint16_t port)
     const int fd = q512::net::Socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     Q512_REQUIRE(fd >= 0);
 
-    timeval timeout{2, 0};
-    Q512_REQUIRE(q512::net::SetSockOpt(
-        fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    // SO_RCVTIMEO is a timeval on POSIX but a DWORD of milliseconds on Winsock.
+    Q512_REQUIRE(q512::net::SetReceiveTimeout(fd, 2000));
 
     sockaddr_in address{};
     address.sin_family = AF_INET;
