@@ -1,0 +1,159 @@
+# local-explorer
+
+A local, read-only block explorer for your own `q512d`. One Python 3 file, standard
+library only. It serves HTML pages and a JSON API on `127.0.0.1:51290` and talks to
+the node only through a fixed allowlist of read-only RPC calls. It cannot spend, sign,
+mine or decrypt cargo. The audience is people with skills, and bots.
+
+    python3 explorer.py                       # http://127.0.0.1:51290/  (node RPC 51213)
+    python3 explorer.py --rpc-port 51213 --web-port 51290 --index ./q512-explorer.sqlite3
+    python3 explorer.py --no-index            # layer 3 off
+    python3 explorer.py --api-only            # layer 2 off
+    python3 test_explorer.py                  # offline tests, fake node, no q512d needed
+
+The node RPC has no password or cookie and listens on 127.0.0.1 only (`docs/rpc.md`),
+so there are no credentials to configure. Defaults: `--rpc-port` / `Q512_RPC_PORT`
+51213, `--web-port` / `Q512_EXPLORER_PORT` 51290, `--index` / `Q512_EXPLORER_INDEX`
+`./q512-explorer.sqlite3`. The web server binds loopback only (`--bind` accepts only
+loopback names), refuses requests whose `Host` is not `127.0.0.1`, `localhost` or `::1`,
+and sends `Content-Security-Policy: default-src 'none'`: the pages have no scripts. To
+use it from another machine, use an SSH tunnel; do not expose it.
+
+## Layers
+
+Built from the inside out. Each layer works without the ones around it.
+
+| Layer | What | Switch |
+|---|---|---|
+| 1. core | RPC client with allowlist, the `Explorer` data methods, JSON API, `/llms.txt` | always on |
+| 2. HTML | pages rendered from the same dicts as the API | `--api-only` turns off |
+| 3. index | SQLite: txid lookup, address balance and history, cargo feed | `--no-index` turns off |
+
+Everything past layer 3 (alerts, cargo watchers, dashboards, bots) is left to you; see
+[Extending](#extending).
+
+## Layer 1: allowlist and API
+
+`ALLOWED_RPC` in `explorer.py` maps each permitted method to the parameters it may carry,
+each with a validator. Anything else raises `RpcError` before a socket is opened.
+Allowed: `getblockchaininfo`, `getmininginfo`, `getpeerinfo`, `version`, `getblock`
+(`hash` or `height`, `verbosity` 0 or 1), `gettransaction`, `getaddressbalance`, `getrichlist`, `listcargo` (no `includehex`). Not allowed, among others:
+every wallet call, `sendrawtransaction`, `submitblock`, `getblocktemplate`, `addnode`,
+`setupnp`, `waitfornewblock`, `getblock` verbosity 2 (raw hex), and a parameter named
+`method` (so a parameter can never replace the method). `test_explorer.py` pins this.
+
+The node has no mempool listing and no txid index. So `/api/mempool` is a count only, and
+`/api/tx/<txid>` needs layer 3 (or `?height=N` / `?blockhash=H`).
+
+Amounts are base units (1 Q512 = 100,000,000) with a `*_q512` decimal string beside them.
+Errors are `{"error": "...", "status": N}` with the matching HTTP status. `/llms.txt`
+(same text at `/api/help`) is the plain-text description an AI should read first.
+
+| Endpoint | Returns |
+|---|---|
+| `/api/status` | height, tip hash, difficulty, estimated hashrate, mempool count, node sync, index state |
+| `/api/blocks?limit=20&before=H` | newest-first block summaries (limit 1..500) |
+| `/api/block/<height or hash>` | block with all txs: inputs, outputs, cargo present/size |
+| `/api/tx/<txid>` | tx, confirmations, resolved input addresses, spent-by per output, cargo from/to |
+| `/api/address/<addr>?limit=25&offset=0` | balance, received, sent, tx history, cargo txs, `matches_node` |
+| `/api/cargo?address=A&since_height=H&order=asc&limit=50` | cargo txs, sizes only |
+| `/api/peers` | peers with software version; v1.0.3+ report it, older show `1.0.2 or older` |
+| `/api/mempool` | unconfirmed tx count |
+| `/api/richlist?count=25` | node's `getrichlist` |
+| `/api/summary?blocks=100` | interval, hashrate, tx and cargo counts, top miners over the last N blocks |
+| `/api/search?q=` | classifies a height, hash or address and returns its URL |
+| `/api/wait?height=H&timeout=25` | long poll (max 30 s) until the tip is above H |
+
+Hashrate is estimated as the sum of per-block work (`2^256 / (target + 1)`) over the last
+120 blocks divided by their time span. Difficulty is relative to the PoW limit
+(`0x1f00ffff`). Both are estimates from block times, not measurements. Miner is the first
+coinbase output address; coinbase total includes fees.
+
+## Layer 2: pages
+
+`/` home, `/blocks`, `/block/<id>`, `/tx/<txid>`, `/address/<addr>`, `/cargo`, `/peers`,
+`/mempool`, `/richlist`, `/search?q=`. Server-side rendered, no external fonts or CDNs, all
+dynamic text HTML-escaped. A cargo tx shows ciphertext and KEM sizes, never content.
+
+## Layer 3: the index
+
+A SQLite file (WAL mode) built by one thread. First start scans the chain with `getblock`
+(verbosity 1) and, for blocks that carry cargo, `listcargo` for that one block (sender and
+recipients). After that it polls every 3 s. Tables: `blocks`, `txs`, `outputs` (with
+`spent_txid`), `cargo`, `cargo_to`, `meta`.
+
+Reorgs: each pass finds the newest height where the index's block hash equals the node's,
+deletes everything above it (including un-marking spends), and re-scans forward. A block
+whose parent does not match the stored parent triggers the same rollback mid-scan.
+`reorgs_seen` in `/api/status` counts them. The address page's `matches_node` compares
+the index balance with the node's `getaddressbalance` when both are at the same height.
+
+The index is a cache of public chain data. Delete the file any time and it rebuilds. A
+schema change is refused with a message rather than migrated. Address-less outputs are
+stored but belong to no address.
+
+## Extending
+
+Add an endpoint: write a method on `Explorer` that returns a dict (use `self.call(...)`
+for RPC, `self.index` for SQLite), add one `if name == ...` branch in `App.api`, and, if
+you want a page, a `render_*` function and a branch in `App.html_page`. If you need another
+RPC method, add it to `ALLOWED_RPC` with validators and a test; keep it read-only.
+
+Ideas for outer layers (not built here):
+
+- cargo watcher: poll `/api/cargo?address=A&since_height=LAST&order=asc`, or loop on `/api/wait`
+- alerts: tip age (`tip_age_seconds`), peer count, a reorg (`index.reorgs_seen` changes)
+- dashboards: any static page can read the API (see `--allow-origin` below)
+- exports: address history to CSV, rich list snapshots over time
+- many bots: the API is stateless GET; run one explorer per node and share it on loopback
+
+Cargo content never passes through the explorer. A bot that also holds a wallet reads cargo
+with Agent-Safe `cargo.read` (`../AI-AGENT-GUIDE.md`) and treats it as untrusted data.
+
+## QBot and other local AI
+
+[QBot](https://github.com/Q512-Dev/qbot) is a read-only local AI beside your node. It reads
+the node over JSON-RPC on `127.0.0.1:51213` and serves its own dashboard and `tools/`
+pages from `127.0.0.1:51280`. The explorer is a second local, read-only service that
+adds what QBot's tools do not have: history of any address, tx lookup, cargo feed, block
+summaries. Both stay on loopback and neither can move coins.
+
+Ways to point them at each other:
+
+1. **Any local AI with a fetch or shell tool.** Give it `http://127.0.0.1:51290/llms.txt`.
+   Example prompt: *"Read /llms.txt from the explorer. Then fetch /api/summary?blocks=100
+   and /api/blocks?limit=20 and summarize the last 100 blocks: block interval, hashrate
+   trend, how many transactions carried cargo, and whether one miner dominates."*
+2. **HTML tools built with QBot.** QBot's pages can only `fetch()` QBot's own origin, and the
+   explorer sends no CORS headers by default. Start the explorer with
+   `--allow-origin http://127.0.0.1:51280` (one loopback origin, `/api/` only), then a page
+   saved in QBot's `tools/` folder can `fetch("http://127.0.0.1:51290/api/cargo?...")`. A
+   starter prompt for QBot's model (untested; QBot's README notes the 7B model usually needs
+   one correction round):
+
+       Write one HTML file with inline CSS and JS, no libraries. Every 15 seconds fetch
+       http://127.0.0.1:51290/api/status and http://127.0.0.1:51290/api/blocks?limit=10 and
+       show height, difficulty, hashrate, and a table of the 10 blocks (height, age in
+       minutes, tx count, cargo count). Show an error line if a fetch fails. Fields:
+       status.height, status.difficulty, status.network_hashrate, blocks[].height,
+       blocks[].time (unix seconds), blocks[].ntx, blocks[].ncargo.
+
+3. **Agents polling for cargo.** *"Watch my address and tell me when cargo arrives"* becomes:
+   keep `LAST` (start with the current `height` from `/api/status`), then every minute fetch
+   `/api/cargo?address=ADDR&since_height=LAST&order=asc`. For each item report txid, height
+   and `ciphertext_bytes`, set `LAST` to the highest height seen. Do not try to read it: only
+   the owner's wallet can decrypt cargo. The agent says that cargo arrived, nothing more.
+
+`/api/status` has `node` and `index` blocks so a bot can tell "node still syncing" from "index
+still building" before it trusts a number.
+
+## Limits
+
+- No mempool contents or unconfirmed-tx lookup: `q512d` exposes only a count.
+- The index follows the node's active chain. While the node is still syncing, the explorer
+  shows what the node has.
+- Immature coinbase outputs count in an address balance; the node's own `getaddressbalance`
+  is the cross-check.
+- Peers shown are your node's own connections, including their IP addresses. Use
+  `--mask-peer-ips` before sharing a screenshot.
+- Single-process `ThreadingHTTPServer`: fine for you and your bots, not for the public internet.

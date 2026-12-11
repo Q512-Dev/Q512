@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Offline tests for explorer.py (standard library only):  python3 test_explorer.py
+
+No node needed: a tiny fake q512d on 127.0.0.1 serves a canned chain, so the
+RPC allowlist, parsing, the SQLite index (including a reorg) and the JSON API
+are all exercised without touching a real node.
+"""
+import json
+import os
+import socketserver
+import tempfile
+import threading
+import unittest
+
+import explorer as E
+
+A1 = "q51" + "q" * 60          # placeholder addresses (valid bech32 charset, not real)
+A2 = "q51" + "p" * 60
+A3 = "q51" + "z" * 60
+
+
+def h(n, tag="a"):
+    return ("%s%063x" % (tag, n))[:64]
+
+
+class AllowlistTests(unittest.TestCase):
+    def test_read_methods_pass(self):
+        E.check_request("getblockchaininfo", {})
+        E.check_request("getblock", {"height": 5, "verbosity": 1})
+        E.check_request("getblock", {"hash": h(1), "verbosity": 0})
+        E.check_request("gettransaction", {"txid": h(1), "height": 3})
+        E.check_request("getaddressbalance", {"address": A1})
+        E.check_request("listcargo", {"startheight": 1, "maxblocks": 1, "address": A1})
+        E.check_request("getrichlist", {"count": 25})
+
+    def test_state_changing_and_wallet_methods_refused(self):
+        for m in ("sendrawtransaction", "submitblock", "getblocktemplate", "listwalletunspent",
+                  "scanwallettransactions", "addnode", "setupnp", "stop", "setban", "generate",
+                  "generatetoaddress", "walletpassphrase", "dumpprivkey", "sendtoaddress",
+                  "signrawtransaction", "waitfornewblock", "", None, 5, "GETBLOCK", "getblock "):
+            with self.assertRaises(E.RpcError, msg=repr(m)):
+                E.check_request(m, {})
+
+    def test_parameters_refused(self):
+        bad = [("getblock", {"height": 5, "verbosity": 2}),             # verbosity 2 returns raw hex
+               ("getblock", {"height": 5, "verbosity": True}),
+               ("getblock", {"height": -1}), ("getblock", {"height": "5"}),
+               ("getblock", {"hash": "xyz"}), ("getblock", {"hash": h(1).upper()}),
+               ("getblock", {"height": 1, "method": "stop"}),           # cannot override the method
+               ("listcargo", {"startheight": 1, "includehex": True}),   # raw tx hex
+               ("listcargo", {"startheight": 1, "maxblocks": 65}),
+               ("getaddressbalance", {"address": "q51'; DROP"}),
+               ("getaddressbalance", {"address": A1, "listutxos": 1}),
+               ("getrichlist", {"count": 251}), ("getblockchaininfo", {"x": 1})]
+        for m, p in bad:
+            with self.assertRaises(E.RpcError, msg=(m, p)):
+                E.check_request(m, p)
+
+    def test_rpc_checks_before_connecting(self):
+        # Port 9 is not listening; an allowlist failure must come first and say so.
+        with self.assertRaisesRegex(E.RpcError, "allowlist"):
+            E.rpc(9, "sendrawtransaction", hex="00")
+        with self.assertRaisesRegex(E.RpcError, "cannot reach"):
+            E.rpc(9, "getblockchaininfo", timeout=1)
+
+
+class ParsingTests(unittest.TestCase):
+    def test_difficulty_math(self):
+        # Launch genesis bits: about 15,000,158 expected hashes (docs/LAUNCH_CONSENSUS.md).
+        self.assertAlmostEqual(E.block_work(0x1E011E54), 15_000_158, delta=2)
+        self.assertAlmostEqual(E.block_work(E.POW_LIMIT_BITS), 65_537, delta=2)
+        self.assertAlmostEqual(E.difficulty(E.POW_LIMIT_BITS), 1.0)
+        self.assertGreater(E.difficulty(0x1E011E54), 200)
+
+    def test_hashrate(self):
+        hs = [{"height": 3, "time": 1240, "bits": 0x1F00FFFF}, {"height": 2, "time": 1120, "bits": 0x1F00FFFF},
+              {"height": 1, "time": 1000, "bits": 0x1F00FFFF}]
+        self.assertAlmostEqual(E.hashrate(hs), 2 * 65_537 / 240, delta=1)
+        self.assertIsNone(E.hashrate(hs[:1]))
+
+    def test_amounts(self):
+        self.assertEqual(E.q512(2_500_000_000), "25.00000000")
+        self.assertEqual(E.q512(1), "0.00000001")
+        self.assertEqual(E.q512(-150_000_000), "-1.50000000")
+
+    def test_peer_versions(self):
+        self.assertEqual(E.parse_subver("Q512:1.0.4"), "1.0.4")
+        self.assertEqual(E.parse_subver("Q512:1.0.3"), "1.0.3")
+        self.assertEqual(E.parse_subver("<=1.0.2"), "1.0.2 or older")
+        self.assertEqual(E.parse_subver(""), "1.0.2 or older")
+        self.assertEqual(E.parse_subver(None), "1.0.2 or older")
+
+    def test_address_and_hash_checks(self):
+        self.assertTrue(E._is_address(A1))
+        for bad in ("", "q51", "Q51" + "q" * 60, "q51" + "b" * 60, "x51" + "q" * 60, "q51" + "q" * 60 + "\n<"):
+            self.assertFalse(E._is_address(bad), bad)
+        self.assertTrue(E._is_hex64(h(1)))
+        self.assertFalse(E._is_hex64(h(1)[:-1]))
+
+    def test_clamp(self):
+        self.assertEqual(E.clamp(None, 20, 1, 500), 20)
+        self.assertEqual(E.clamp("9999", 20, 1, 500), 500)
+        with self.assertRaises(E.BadRequest):
+            E.clamp("abc", 20, 1, 500)
+
+    def test_mask_and_escape(self):
+        self.assertEqual(E.mask_addr("192.0.2.77:51212"), "192.0.2.x:51212")
+        self.assertNotIn("<script>", E.esc("<script>alert(1)</script>"))
+
+
+# ---- a fake q512d -----------------------------------------------------------
+def make_block(height, prev, tag, cargo_to=None, spend=None):
+    """One coinbase paying A1, optionally a payment tx (spend) carrying cargo."""
+    cb = {"txid": h(height * 1000 + 1, tag), "index": 0, "coinbase": True, "size": 100, "fee": 0, "vin": [],
+          "vout": [{"n": 0, "value": 2_500_000_000, "address": A1}],
+          "cargo": {"present": False, "format": 0, "ciphertextsize": 0, "kemsize": 0}}
+    txs = [cb]
+    if spend:
+        txs.append({"txid": h(height * 1000 + 2, tag), "index": 1, "coinbase": False, "size": 400, "fee": 1000,
+                    "vin": [{"txid": spend, "vout": 0}],
+                    "vout": [{"n": 0, "value": 1_000_000_000, "address": A2},
+                             {"n": 1, "value": 1_499_999_000, "address": A1}],
+                    "cargo": {"present": cargo_to is not None, "format": 1, "ciphertextsize": 300, "kemsize": 1568}})
+    return {"hash": h(height, tag), "height": height, "time": 1_796_400_000 + 120 * height, "bits": 0x1F00FFFF,
+            "nonce": 2**64 - 1 - height, "merkleroot": h(height, "m"), "previousblockhash": prev, "txcount": len(txs), "txs": txs}
+
+
+class FakeNode:
+    def __init__(self):
+        self.chain = []
+        self.calls = []
+        node = self
+
+        class H(socketserver.StreamRequestHandler):
+            def handle(self):
+                data = b""
+                while True:
+                    c = self.request.recv(65536)
+                    if not c:
+                        break
+                    data += c
+                req = json.loads(data.decode())
+                node.calls.append(req["method"])
+                body = json.dumps(node.answer(req)).encode()
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+        class S(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self.srv = S(("127.0.0.1", 0), H)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def set_chain(self, blocks):
+        self.chain = blocks
+
+    def answer(self, req):
+        m = req["method"]
+        tip = self.chain[-1]
+        if m == "getblockchaininfo":
+            return {"result": {"chain": "main", "height": tip["height"], "bestblockhash": tip["hash"],
+                               "bits": tip["bits"], "tiptime": tip["time"], "connections": 2, "synced": True,
+                               "version": "1.0.4", "commit": "test"}}
+        if m == "getmininginfo":
+            return {"result": {"mempooltransactions": 3, "mempoolavailable": True, "difficulty_bits": tip["bits"]}}
+        if m == "getpeerinfo":
+            return {"result": [{"addr": "192.0.2.10:51212", "inbound": False, "handshaken": True, "height": 3,
+                                "subver": "Q512:1.0.4"},
+                               {"addr": "192.0.2.11:51212", "inbound": True, "handshaken": True, "height": 3,
+                                "subver": "<=1.0.2"}]}
+        if m == "getblock":
+            blk = None
+            if "height" in req and 0 <= req["height"] < len(self.chain):
+                blk = self.chain[req["height"]]
+            elif "hash" in req:
+                blk = next((b for b in self.chain if b["hash"] == req["hash"]), None)
+            if blk is None:
+                return {"error": "block-not-found"}
+            return {"result": {"hash": blk["hash"], "size": 1} if req.get("verbosity") == 0 else blk}
+        if m == "gettransaction":
+            for b in self.chain:
+                for t in b["txs"]:
+                    if t["txid"] == req["txid"]:
+                        return {"result": dict(t, blockhash=b["hash"], height=b["height"],
+                                               confirmations=tip["height"] - b["height"] + 1)}
+            return {"error": "transaction-not-found"}
+        if m == "listcargo":
+            out = []
+            for b in self.chain[req["startheight"]:req["startheight"] + req.get("maxblocks", 16)]:
+                for t in b["txs"]:
+                    if t["cargo"]["present"]:
+                        out.append({"txid": t["txid"], "height": b["height"], "index": t["index"], "from": A1,
+                                    "to": [A2], "cargo": t["cargo"]})
+            return {"result": {"tipheight": tip["height"], "cargos": out}}
+        if m == "getaddressbalance":
+            return {"result": {"address": req["address"], "balance": 0, "utxocount": 0, "height": tip["height"]}}
+        return {"error": "method-not-found"}
+
+
+def build_chain(tag="a", length=4):
+    chain, prev = [], "0" * 64
+    cb1 = None
+    for n in range(length):
+        spend = cb1 if n == 2 else None            # block 2 spends block 1's coinbase and carries cargo
+        b = make_block(n, prev, tag, cargo_to=A2 if spend else None, spend=spend)
+        if n == 1:
+            cb1 = b["txs"][0]["txid"]
+        chain.append(b)
+        prev = b["hash"]
+    return chain
+
+
+class IndexTests(unittest.TestCase):
+    def setUp(self):
+        self.node = FakeNode()
+        self.node.set_chain(build_chain("a", 4))
+        self.tmp = tempfile.mkdtemp()
+        self.idx = E.Index(os.path.join(self.tmp, "t.sqlite3"))
+        self.ix = E.Indexer(self.idx, self.node.port)
+
+    def test_scan_balances_and_cargo(self):
+        self.ix.sync_once()
+        self.assertEqual(self.idx.tip()[0], 3)
+        a2 = self.idx.address_summary(A2)
+        self.assertEqual((a2["balance"], a2["received"], a2["sent"], a2["txcount"]), (1_000_000_000, 1_000_000_000, 0, 1))
+        a1 = self.idx.address_summary(A1)
+        # A1 mined 4 blocks (100 Q512), spent one 25 Q512 coinbase, got 14.99999 back.
+        self.assertEqual(a1["received"], 4 * 2_500_000_000 + 1_499_999_000)
+        self.assertEqual(a1["sent"], 2_500_000_000)
+        self.assertEqual(a1["balance"], a1["received"] - a1["sent"])
+        self.assertEqual(a1["cargo_count"], 1)
+        self.assertEqual(self.idx.address_cargo(A2)[0]["direction"], "received")
+        self.assertEqual(self.idx.address_cargo(A1)[0]["direction"], "sent")
+        hist = self.idx.address_history(A1, 10, 0)
+        self.assertEqual([x["height"] for x in hist], [3, 2, 2, 1, 0])   # newest first
+        self.assertTrue(all("net" in x for x in hist))
+
+    def test_incremental_and_reorg(self):
+        self.ix.sync_once()
+        before = self.idx.address_summary(A1)
+        # Same height, different blocks from height 2 up: a reorg of two blocks, now longer.
+        new = build_chain("b", 6)
+        old = self.node.chain
+        new[2]["previousblockhash"] = old[1]["hash"]             # relink onto the old block 1
+        self.node.set_chain(old[:2] + new[2:])
+        self.ix.sync_once()
+        self.assertEqual(self.idx.tip(), (5, new[5]["hash"]))
+        self.assertEqual(self.idx.meta("reorgs"), "1")
+        self.assertEqual(self.idx.hash_at(1), self.node.chain[1]["hash"])
+        self.assertEqual(self.idx.hash_at(2), new[2]["hash"])
+        self.assertEqual(self.idx.address_summary(A1)["received"] - before["received"], 2 * 2_500_000_000)
+        # No orphaned rows: every output belongs to a block that is in the index.
+        orphans = self.idx.db().execute("SELECT COUNT(*) FROM outputs WHERE height NOT IN (SELECT height FROM blocks)").fetchone()[0]
+        self.assertEqual(orphans, 0)
+        self.assertEqual(self.idx.stats()["cargo_txs"], 1)
+
+    def test_pure_rollback_unspends(self):
+        self.ix.sync_once()
+        self.idx.rollback_to(1)
+        self.assertEqual(self.idx.tip()[0], 1)
+        self.assertEqual(self.idx.address_summary(A1)["sent"], 0)
+        self.assertEqual(self.idx.address_summary(A2)["received"], 0)
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.node = FakeNode()
+        self.node.set_chain(build_chain("a", 4))
+        self.idx = E.Index(os.path.join(tempfile.mkdtemp(), "t.sqlite3"))
+        self.ix = E.Indexer(self.idx, self.node.port)
+        self.ix.sync_once()
+        self.ex = E.Explorer(self.node.port, self.idx, self.ix, mask_peers=True)
+        self.app = E.App(self.ex, 51290)
+
+    def test_status_block_tx(self):
+        st = self.app.api("/api/status", {})
+        self.assertEqual(st["height"], 3)
+        self.assertTrue(st["explorer"]["read_only"])
+        blk = self.app.api("/api/block/2", {})
+        self.assertEqual(blk["txs"][1]["cargo"]["ciphertext_bytes"], 300)
+        tx = self.app.api("/api/tx/" + blk["txs"][1]["txid"], {})
+        self.assertTrue(tx["cargo"]["present"])
+        self.assertEqual(tx["cargo"]["from"], A1)
+        self.assertEqual(tx["inputs"][0]["address"], A1)
+        self.assertNotIn("hex", json.dumps(tx))
+        with self.assertRaises(E.NotFound):
+            self.app.api("/api/tx/" + h(999), {})
+
+    def test_address_and_cargo_feed(self):
+        a = self.app.api("/api/address/" + A2, {})
+        self.assertEqual(a["balance"], 1_000_000_000)
+        self.assertEqual(a["cargo_count"], 1)
+        feed = self.app.api("/api/cargo", {"address": [A2], "since_height": ["1"], "order": ["asc"]})
+        self.assertEqual([c["height"] for c in feed["cargo"]], [2])
+        self.assertEqual(self.app.api("/api/cargo", {"since_height": ["2"]})["cargo"], [])
+
+    def test_peers_versions_masked(self):
+        p = self.app.api("/api/peers", {})
+        self.assertEqual(p["versions"], {"1.0.4": 1, "1.0.2 or older": 1})
+        self.assertTrue(all(x["addr"].endswith(".x:51212") for x in p["peers"]))
+
+    def test_search_and_errors(self):
+        self.assertEqual(self.app.api("/api/search", {"q": ["2"]})["type"], "block")
+        self.assertEqual(self.app.api("/api/search", {"q": [A1]})["type"], "address")
+        with self.assertRaises(E.NotFound):
+            self.app.api("/api/search", {"q": ["nonsense"]})
+        with self.assertRaises(E.BadRequest):
+            self.app.api("/api/address/not-an-address", {})
+        with self.assertRaises(E.NotFound):
+            self.app.api("/api/sendrawtransaction", {})
+
+    def test_html_escapes_and_no_script(self):
+        page = self.app.html_page("/block/2", {})
+        self.assertNotIn("<script", page.lower())
+        self.assertIn("Cargo", page)
+
+    def test_summary(self):
+        s = self.app.api("/api/summary", {"blocks": ["4"]})
+        self.assertEqual(s["blocks"], 4)
+        self.assertEqual(s["cargo_transactions"], 1)
+
+    def test_only_allowlisted_methods_were_called(self):
+        for path in ("/api/status", "/api/block/2", "/api/peers", "/api/mempool", "/api/richlist"):
+            try:
+                self.app.api(path, {})
+            except E.RpcError:
+                pass
+        self.assertTrue(set(self.node.calls) <= set(E.ALLOWED_RPC), set(self.node.calls) - set(E.ALLOWED_RPC))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
