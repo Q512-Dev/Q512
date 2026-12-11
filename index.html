@@ -396,24 +396,32 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
 
       <section id="download">
         <h2>Downloads</h2>
-        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3">v1.0.3</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512-wallet-agent, q512.conf and the start scripts.</p>
+        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.4">v1.0.4</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512-wallet-agent, q512.conf and the start scripts.</p>
         <div class="downloads">
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/q512-win64-cf02357.zip">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.4/q512-win64-694af82.zip">
             Windows 10/11 x64
-            <span class="sub">q512-win64-cf02357.zip</span>
+            <span class="sub">q512-win64-694af82.zip</span>
           </a>
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/q512-linux64-cf02357.tar.gz">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.4/q512-linux64-694af82.tar.gz">
             Linux x86_64
-            <span class="sub">q512-linux64-cf02357.tar.gz · needs an X11 display for the wallet window</span>
+            <span class="sub">q512-linux64-694af82.tar.gz · needs an X11 display for the wallet window</span>
           </a>
         </div>
-        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/SHA256SUMS.txt">SHA256SUMS.txt</a> <a class="btn-ghost" href="/whitepaper.pdf">Whitepaper (PDF)</a></p>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.4/SHA256SUMS.txt">SHA256SUMS.txt</a> <a class="btn-ghost" href="/whitepaper.pdf">Whitepaper (PDF)</a></p>
         <div class="sums">
           <p class="label">SHA256 (check before you run anything):</p>
-          <pre><code>eb763bde50574d0708f19a3b93afee4d3030f4b0d7ca0089442520f267d2d4e6  q512-win64-cf02357.zip
-c5d320583c2db434fa5357336f056739b98126918d5421ad2082b0670600c550  q512-linux64-cf02357.tar.gz</code></pre>
+          <pre><code>ee75ce7808e252fde95a04907cb0d96b8f1f563ba2ab27d205d2efbc5625d024  q512-win64-694af82.zip
+95008a5e5c4790c8eed09f58a7fc9c685fda34f36d95f8645e80b06f5843f2a1  q512-linux64-694af82.tar.gz</code></pre>
         </div>
         <p class="note">Windows Defender and some antivirus tools commonly flag open-source miners, including q512-miner. If that happens, check the archive's SHA256 against the release before you run it.</p>
+        <h3>What's new in v1.0.4</h3>
+        <p>v1.0.4 is a wallet and tools update with no consensus change, so nodes and miners do not need to upgrade.</p>
+        <ul>
+          <li>The wallet agent (<code>q512-wallet-agent</code>) now takes <code>--unlock</code>, so an AI cargo handler that has only a read token can read cargo sent to the wallet, without the wallet keys. In v1.0.3 the agent started with the wallet locked and had no way to unlock it, so cargo.read always answered <code>wallet_locked</code>.</li>
+          <li>The <a href="https://github.com/Q512-Dev/Q512/tree/v1.0.4/contrib/cargo-templates/sdk-starter">SDK starter</a> passes the wallet password on stdin, so cargo tools work on Windows too.</li>
+          <li>New source-only template: <a href="https://github.com/Q512-Dev/Q512/tree/v1.0.4/contrib/cargo-templates/local-richlist">local rich list</a>. It builds a rich list from your own node's <code>getrichlist</code> RPC, as a table, CSV or JSON, or a local page on 127.0.0.1.</li>
+        </ul>
+        <p>Full notes: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.4">Q512 v1.0.4 release</a>.</p>
         <p>Or build from source: <a href="https://github.com/Q512-Dev/Q512">github.com/Q512-Dev/Q512</a> (CMake 3.20+, C++20, Boost, OpenSSL 3, LMDB, liboqs 0.15.0; SDL2 for the wallet window). The README has the build steps.</p>
         <p>QBot is a local, read-only AI helper that runs next to your node. It cannot send coins. Release <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">v0.1.2</a>.</p>
         <div class="downloads">
@@ -471,7 +479,7 @@ rpcport=51213
           <li>Whitepaper (PDF): <a href="https://q512.dev/whitepaper.pdf">https://q512.dev/whitepaper.pdf</a></li>
           <li>Block Explorer: <a href="https://explorer.q512.dev">https://explorer.q512.dev</a></li>
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
-          <li>Release v1.0.3: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3</a></li>
+          <li>Release v1.0.4: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.4">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.4</a></li>
           <li>QuantumX miner: <a href="https://github.com/Q512-Dev/quantumx">https://github.com/Q512-Dev/quantumx</a></li>
           <li>QBot: <a href="https://github.com/Q512-Dev/qbot">https://github.com/Q512-Dev/qbot</a></li>
           <li>QBot v0.1.2: <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2</a></li>
