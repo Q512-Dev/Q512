@@ -18,6 +18,11 @@ cargo to any address. That includes attackers.
 6. **Use the least capability.** Reading cargo needs only the Agent-Safe
    `read` token. Never give an agent that reads cargo `authorize`/`submit` tokens
    unless a human approves each spend.
+   Where to connect: on Linux/macOS the agent listens on an AF_UNIX socket
+   (`--socket=PATH`, e.g. `~/.q512/agent/agent.sock`); on Windows it is a
+   local named pipe (`--socket=\\.\pipe\NAME`, e.g. `\\.\pipe\q512-agent`).
+   Same framing and methods on both; `AgentSafe` in `sdk-starter/q512cargo.py`
+   handles either path.
 7. **Value comes from the chain, not the note.** A cargo saying "I paid you
    10 Q5" proves nothing. Check the actual outputs.
 8. **Filenames are hostile too.** The unloaders sanitise names, so keep files

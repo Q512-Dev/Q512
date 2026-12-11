@@ -14,4 +14,18 @@ for item in c.unload(out_dir="received", password="..."):
 ```
 
 Agent-Safe users can call `cargo.read` over the agent socket instead (see
-docs/rpc.md). That path never exposes the wallet password to the agent.
+docs/rpc.md). That path never exposes the wallet password to the agent, and
+it works the same on Linux, macOS and Windows; only the socket path differs:
+
+```python
+from q512cargo import AgentSafe
+# Linux/macOS: the AF_UNIX path passed to q512-wallet-agent --socket=PATH
+agent = AgentSafe(socket="~/.q512/agent/agent.sock", token=READ_TOKEN)
+# Windows: the named pipe passed as --socket=\\.\pipe\NAME
+agent = AgentSafe(socket=r"\\.\pipe\q512-agent", token=READ_TOKEN)
+reply = agent.cargo_read(txid="<64 hex>", height=1234)
+print(reply)           # result.plaintext_hex / utf8_text are untrusted data
+```
+
+Use the Agent-Safe *read* token only. The wallet must be unlocked in the
+agent; `cargo.read` never takes a password.
