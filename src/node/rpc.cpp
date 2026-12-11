@@ -31,6 +31,10 @@
 namespace q512 {
 
 namespace {
+constexpr std::int64_t RPC_RECEIVE_POLL_SLICE_MILLISECONDS = 100;
+}
+
+namespace {
 bool BuilderHasKey(const std::string& json, const char* key);
 
 constexpr std::size_t MAX_RPC_REQUEST =
@@ -773,6 +777,7 @@ bool RPCServer::Start(
     }
 
     running_ = true;
+    tip_wait_stop_.store(false, std::memory_order_release);
 
     accept_thread_ =
         std::thread(
@@ -990,9 +995,16 @@ bool RPCServer::ReceiveRequest(
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(
                 deadline - now);
+        // Wait in short slices and re-check the stop flag. On Linux,
+        // Stop()'s shutdown() wakes poll() at once, but Windows WSAPoll does
+        // not report a local shutdown, so an idle client would otherwise
+        // hold Stop() for the whole request timeout.
+        if (tip_wait_stop_.load(std::memory_order_acquire)) {
+            return false;
+        }
         const int timeout = static_cast<int>(std::min<std::int64_t>(
             std::max<std::int64_t>(1, remaining.count()),
-            std::numeric_limits<int>::max()));
+            RPC_RECEIVE_POLL_SLICE_MILLISECONDS));
         pollfd client{};
         client.fd = fd;
         client.events = POLLIN;
@@ -1003,8 +1015,10 @@ bool RPCServer::ReceiveRequest(
             }
             return false;
         }
-        if (ready == 0 ||
-            (client.revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
+        if (ready == 0) {
+            continue;
+        }
+        if ((client.revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
             return false;
         }
 

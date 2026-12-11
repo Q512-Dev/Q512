@@ -19,6 +19,8 @@
 #include <random>
 #include <iostream>
 #include <utility>
+#include <unordered_set>
+#include <mutex>
 
 namespace q512 {
 
@@ -61,6 +63,66 @@ bool RememberBlockHash(
     return true;
 }
 
+#ifdef _WIN32
+// Windows WSAPoll does not report a shutdown() made by this process on its
+// own socket, so a peer thread blocked in poll would not notice Stop() or an
+// eviction until its receive timeout ran out (seconds, or the whole idle
+// interval). ShutdownSocket records the fd here and the receive loops poll in
+// short slices and check it. POSIX poll() wakes at once, so this is a no-op
+// there.
+std::mutex g_local_shutdown_mutex;
+std::unordered_set<int> g_local_shutdown_fds;
+#endif
+constexpr int LOCAL_SHUTDOWN_POLL_SLICE_MILLISECONDS = 100;
+
+bool LocallyShutDown(int fd)
+{
+#ifdef _WIN32
+    std::lock_guard<std::mutex> lock(g_local_shutdown_mutex);
+    return g_local_shutdown_fds.count(fd) != 0;
+#else
+    static_cast<void>(fd);
+    return false;
+#endif
+}
+
+int PollSliceMilliseconds(int timeout_milliseconds)
+{
+#ifdef _WIN32
+    if (timeout_milliseconds < 0 ||
+        timeout_milliseconds > LOCAL_SHUTDOWN_POLL_SLICE_MILLISECONDS) {
+        return LOCAL_SHUTDOWN_POLL_SLICE_MILLISECONDS;
+    }
+#endif
+    return timeout_milliseconds;
+}
+
+// Polls fd for the full timeout (-1 = forever), in slices on Windows so a
+// local shutdown is seen promptly. Returns like poll(); a local shutdown
+// returns -1 with errno ECONNABORTED.
+int PollReadable(net::PollFd& descriptor, int timeout_milliseconds)
+{
+    const auto start = std::chrono::steady_clock::now();
+    for (;;) {
+        if (LocallyShutDown(static_cast<int>(descriptor.fd))) {
+            errno = ECONNABORTED;
+            return -1;
+        }
+        int slice = PollSliceMilliseconds(timeout_milliseconds);
+        if (timeout_milliseconds >= 0) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - start).count();
+            const auto left = static_cast<std::int64_t>(timeout_milliseconds) - elapsed;
+            if (left <= 0) return 0;
+            slice = static_cast<int>(std::min<std::int64_t>(slice, left));
+        }
+        descriptor.revents = 0;
+        const int ready = net::Poll(&descriptor, 1, slice);
+        if (ready != 0) return ready;
+        if (slice == timeout_milliseconds) return 0;
+    }
+}
+
 void ShutdownSocket(
     int fd)
 {
@@ -68,9 +130,27 @@ void ShutdownSocket(
         return;
     }
 
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lock(g_local_shutdown_mutex);
+        g_local_shutdown_fds.insert(fd);
+    }
+#endif
+
     while (net::Shutdown(fd, SHUT_RDWR) < 0 &&
            errno == EINTR) {
     }
+}
+
+void CloseSocketFd(int fd)
+{
+#ifdef _WIN32
+    {
+        std::lock_guard<std::mutex> lock(g_local_shutdown_mutex);
+        g_local_shutdown_fds.erase(fd);
+    }
+#endif
+    net::Close(fd);
 }
 
 void CloseSocket(
@@ -81,7 +161,7 @@ void CloseSocket(
     }
 
     ShutdownSocket(fd);
-    net::Close(fd);
+    CloseSocketFd(fd);
     fd = -1;
 }
 
@@ -766,9 +846,7 @@ void P2PServer::Stop()
             }
 
             if (peer->fd >= 0) {
-                net::Shutdown(
-                    peer->fd,
-                    SHUT_RDWR);
+                ShutdownSocket(peer->fd);
             }
         }
     }
@@ -792,7 +870,7 @@ void P2PServer::Stop()
 
         for (const auto& peer : peers_) {
             if (peer && peer->fd >= 0) {
-                net::Close(peer->fd);
+                CloseSocketFd(peer->fd);
                 peer->fd = -1;
             }
         }
@@ -1265,7 +1343,7 @@ void P2PServer::ClosePeer(
     const int fd = peer->fd.exchange(-1);
     if (fd >= 0) {
         ShutdownSocket(fd);
-        net::Close(fd);
+        CloseSocketFd(fd);
     }
     std::lock_guard<std::mutex> lock(peers_mutex_);
     peers_.erase(
@@ -1375,7 +1453,7 @@ bool P2PServer::ReceiveAll(
         descriptor.events = POLLIN;
         int ready = -1;
         do {
-            ready = net::Poll(&descriptor,1,timeout);
+            ready = PollReadable(descriptor,timeout);
         } while (ready < 0 && errno == EINTR);
         if (ready <= 0 || (descriptor.revents & (POLLERR|POLLHUP|POLLNVAL)) != 0) return false;
 
@@ -1538,7 +1616,7 @@ bool P2PServer::ReceiveMessage(
         descriptor.events = POLLIN;
         int ready = -1;
         do {
-            ready = net::Poll(&descriptor, 1, idle_timeout_milliseconds);
+            ready = PollReadable(descriptor, idle_timeout_milliseconds);
         } while (ready < 0 && errno == EINTR);
         if (ready < 0) return false;
         if (ready == 0) {

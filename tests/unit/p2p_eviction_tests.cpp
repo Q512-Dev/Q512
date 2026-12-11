@@ -84,13 +84,13 @@ int HelloFrom(const char* source, std::uint16_t port, const ChainState& chain)
 bool ClosedByServer(int fd, std::chrono::milliseconds timeout = std::chrono::seconds(2))
 {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    timeval tv{0, 50'000};
-    net::SetSockOpt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    // Winsock reports a receive timeout as ETIMEDOUT, POSIX as EAGAIN.
+    net::SetReceiveTimeout(fd, 50);
     Byte buffer[4096];
     while (std::chrono::steady_clock::now() < deadline) {
         const ssize_t got = net::Recv(fd, buffer, sizeof(buffer), 0);
         if (got == 0) return true;
-        if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return true;
+        if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ETIMEDOUT) return true;
     }
     return false;
 }
