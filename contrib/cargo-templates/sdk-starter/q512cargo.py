@@ -11,14 +11,11 @@ class Cargo:
         self.base = ["--wallet=" + self.wallet, "--rpc-port=%d" % rpc_port, "--network=" + network, "--expert"]
 
     def _run(self, args, password):
-        r, w = os.pipe()
-        os.write(w, password.encode() + b"\n")
-        os.close(w)
-        try:
-            p = subprocess.run([self.bin] + args + self.base + ["--password-fd=%d" % r],
-                               pass_fds=(r,), capture_output=True, text=True)
-        finally:
-            os.close(r)
+        # The password goes to the child on stdin (--password-fd=0), so it never
+        # appears on a command line. This works the same on Linux, macOS and
+        # Windows (subprocess pass_fds is not available on Windows).
+        p = subprocess.run([self.bin] + args + self.base + ["--password-fd=0"],
+                           input=password + "\n", capture_output=True, text=True)
         if p.returncode != 0:
             raise RuntimeError(p.stderr.strip())
         return p.stdout
