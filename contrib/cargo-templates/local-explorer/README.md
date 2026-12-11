@@ -64,9 +64,16 @@ Errors are `{"error": "...", "status": N}` with the matching HTTP status. `/llms
 | `/api/search?q=` | classifies a height, hash or address and returns its URL |
 | `/api/wait?height=H&timeout=25` | long poll (max 30 s) until the tip is above H |
 
-Hashrate is estimated as the sum of per-block work (`2^256 / (target + 1)`) over the last
-120 blocks divided by their time span. Difficulty is relative to the PoW limit
-(`0x1f00ffff`). Both are estimates from block times, not measurements. Miner is the first
+`/api/status` uses the public explorer's estimate, so the numbers match at the same height:
+take the newest up to 11 blocks with height >= 1 (up to 10 intervals); `avg_block_time_s` =
+time span / intervals; `network_hashrate_hps` = sum of expected hashes per block
+(`2^256 / (target + 1)`) of the newer block of each interval, divided by the span.
+`difficulty_vs_genesis` = expected hashes per block at the next-block bits / the same at
+genesis bits `0x1e011e54`. `/api/status` also reports `next_bits`, `genesis_hash`,
+`avg_block_time_s`. `difficulty` (relative to the PoW limit `0x1f00ffff`) is kept for
+compatibility. `/api/summary` averages over its own `blocks` window instead.
+Node connections and mempool count are this node's own values, so they differ from the
+public explorer's. Miner is the first
 coinbase output address; coinbase total includes fees.
 
 ## Layer 2: pages

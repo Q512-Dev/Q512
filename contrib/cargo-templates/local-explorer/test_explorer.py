@@ -6,9 +6,11 @@ RPC allowlist, parsing, the SQLite index (including a reorg) and the JSON API
 are all exercised without touching a real node.
 """
 import json
+import sqlite3
 import os
 import socketserver
 import tempfile
+import time
 import threading
 import unittest
 
@@ -17,6 +19,10 @@ import explorer as E
 A1 = "q51" + "q" * 60          # placeholder addresses (valid bech32 charset, not real)
 A2 = "q51" + "p" * 60
 A3 = "q51" + "z" * 60
+
+
+def render_home_for(ex, st):
+    return E.render_home(st, [ex._decorate_header(x) for x in ex.headers(50)])
 
 
 def h(n, tag="a"):
@@ -72,11 +78,30 @@ class ParsingTests(unittest.TestCase):
         self.assertAlmostEqual(E.difficulty(E.POW_LIMIT_BITS), 1.0)
         self.assertGreater(E.difficulty(0x1E011E54), 200)
 
-    def test_hashrate(self):
-        hs = [{"height": 3, "time": 1240, "bits": 0x1F00FFFF}, {"height": 2, "time": 1120, "bits": 0x1F00FFFF},
-              {"height": 1, "time": 1000, "bits": 0x1F00FFFF}]
-        self.assertAlmostEqual(E.hashrate(hs), 2 * 65_537 / 240, delta=1)
-        self.assertIsNone(E.hashrate(hs[:1]))
+    def test_hashrate_matches_public_explorer(self):
+        # 12 blocks, newest first, heights 12..1. Window = newest 11 (10 intervals).
+        hs = [{"height": 12 - i, "time": 100000 - 100 * i - (30 if i >= 6 else 0), "bits": 0x1F00FFFF}
+              for i in range(12)]
+        est, avg, n = E.hashrate(hs)
+        win = hs[:11]
+        span = win[0]["time"] - win[-1]["time"]
+        self.assertEqual(n, 10)
+        self.assertAlmostEqual(avg, span / 10)
+        self.assertAlmostEqual(est, 10 * (2**256 / (E.compact_to_target(0x1F00FFFF) + 1)) / span, delta=1)
+        self.assertEqual(E.hashrate(hs[:1]), (None, None, 0))
+        # Genesis (height 0) is left out of the window.
+        low = [{"height": h, "time": 1000 + 120 * h, "bits": 0x1F00FFFF} for h in (2, 1, 0)]
+        self.assertEqual(E.hashrate(low)[2], 1)
+
+    def test_difficulty_vs_genesis(self):
+        self.assertAlmostEqual(E.difficulty_vs_genesis(E.GENESIS_BITS), 1.0)
+        # Public explorer at block 5000: next-block bits 0x1d0edf95 -> 19.251
+        self.assertAlmostEqual(E.difficulty_vs_genesis(0x1D0EDF95), 19.251, places=3)
+
+    def test_ago_wording(self):
+        now = int(time.time())
+        self.assertEqual(E.ago(now - 30), "30s ago")
+        self.assertEqual(E.ago(now - 300), "5 min ago")
 
     def test_amounts(self):
         self.assertEqual(E.q512(2_500_000_000), "25.00000000")
@@ -263,6 +288,25 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(self.idx.address_summary(A2)["received"], 0)
 
 
+class MigrationTests(unittest.TestCase):
+    def test_schema_1_index_is_upgraded_in_place(self):
+        path = os.path.join(tempfile.mkdtemp(), "old.sqlite3")
+        db = sqlite3.connect(path)
+        db.executescript("""CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE blocks(height INTEGER PRIMARY KEY, hash TEXT NOT NULL, prev TEXT, time INTEGER, bits INTEGER,
+          nonce TEXT, ntx INTEGER, ncargo INTEGER, reward INTEGER, miner TEXT);
+        INSERT INTO meta VALUES('schema','1');
+        INSERT INTO blocks VALUES(0,'h',NULL,1,2,'3',1,0,0,NULL);""")
+        db.commit()
+        db.close()
+        idx = E.Index(path)
+        self.assertEqual(idx.meta("schema"), "2")
+        self.assertIn("size", [r[1] for r in idx.db().execute("PRAGMA table_info(blocks)")])
+        self.assertIsNone(idx.block_row(0)["size"])
+        idx.set_block_size(0, 225)
+        self.assertEqual(idx.block_row(0)["size"], 225)
+
+
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.node = FakeNode()
@@ -314,6 +358,26 @@ class ApiTests(unittest.TestCase):
         page = self.app.html_page("/block/2", {})
         self.assertNotIn("<script", page.lower())
         self.assertIn("Cargo", page)
+
+    def test_status_public_fields(self):
+        st = self.app.api("/api/status", {})
+        for k in ("genesis_hash", "next_bits", "difficulty_vs_genesis", "avg_block_time_s",
+                  "hashrate_window_intervals", "network_hashrate_hps"):
+            self.assertIn(k, st)
+        self.assertEqual(st["hashrate_window_intervals"], 2)      # heights 3,2,1 (genesis excluded)
+
+    def test_home_cards_and_table(self):
+        st = self.ex.status()
+        page = render_home_for(self.ex, st)
+        for label in ("Height", "Last block", "Est. network hashrate", "Avg block time", "Difficulty (vs genesis)",
+                      "Next-block bits", "Node connections", "Mempool", "Best block hash", "Genesis hash"):
+            self.assertIn(label, page)
+        for col in ("Height", "Hash", "Age", "Time (UTC)", "Txs", "Size", "Reward", "Mined by"):
+            self.assertIn("<th", page)
+            self.assertIn(col, page)
+        self.assertIn("/assets/logo-96.png", page)
+        self.assertNotIn("<script", page.lower())
+        self.assertNotIn("http://", page.replace("https://q512.dev", ""))
 
     def test_summary(self):
         s = self.app.api("/api/summary", {"blocks": ["4"]})

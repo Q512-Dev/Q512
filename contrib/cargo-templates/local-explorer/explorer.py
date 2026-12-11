@@ -37,9 +37,11 @@ COIN = 100_000_000
 DEFAULT_RPC_PORT = 51213
 DEFAULT_WEB_PORT = 51290
 DEFAULT_INDEX = "q512-explorer.sqlite3"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2                   # 2 adds blocks.size
 POW_LIMIT_BITS = 0x1F00FFFF          # easiest allowed target (src/consensus/chain_params.hpp)
-HASHRATE_WINDOW = 120                # blocks used for the network hashrate estimate
+HASHRATE_INTERVALS = 10              # the public explorer's window: the last up-to-10 block intervals
+GENESIS_BITS = 0x1E011E54            # launch genesis difficulty (src/consensus/chain_params.hpp)
+TARGET_SPACING = 120                 # seconds
 MAX_LIMIT = 500
 
 # --------------------------------------------------------------------------
@@ -162,9 +164,9 @@ def compact_to_target(bits):
 
 
 def block_work(bits):
-    """Expected hashes to find a block at this compact target."""
+    """Expected hashes to find a block at this compact target (float, as the public explorer)."""
     t = compact_to_target(bits)
-    return (2**256) // (t + 1) if t > 0 else 0
+    return (2**256) / (t + 1) if t > 0 else 0.0
 
 
 def difficulty(bits):
@@ -174,13 +176,28 @@ def difficulty(bits):
 
 
 def hashrate(headers):
-    """Network hashes/second from newest-first headers [{height,time,bits}]."""
-    if len(headers) < 2:
-        return None
-    newest, oldest = headers[0], headers[-1]
-    span = newest["time"] - oldest["time"]
-    work = sum(block_work(h["bits"]) for h in headers[:-1])
-    return work / span if span > 0 else None
+    """Network hashes/second from newest-first headers [{height,time,bits}], computed
+    exactly like the public explorer (explorer-gen.py):
+
+        win  = the newest up-to-11 blocks with height >= 1 (genesis time predates launch)
+        span = win[0].time - win[-1].time          # up to 10 intervals
+        avg  = span / (len(win) - 1)
+        est  = sum(hashes_per_block(bits) for the newer block of each interval) / span
+
+    Returns (est_hps, avg_block_seconds, intervals). Values are None when undefined."""
+    win = [x for x in headers if x["height"] >= 1][:HASHRATE_INTERVALS + 1]
+    if len(win) < 2:
+        return None, None, 0
+    span = win[0]["time"] - win[-1]["time"]
+    n = len(win) - 1
+    if span <= 0:
+        return None, None, n
+    return sum(block_work(x["bits"]) for x in win[:-1]) / span, span / n, n
+
+
+def difficulty_vs_genesis(bits):
+    """Expected hashes per block at these bits, divided by the same at genesis bits."""
+    return block_work(bits) / block_work(GENESIS_BITS) if bits else None
 
 
 def fmt_hashrate(v):
@@ -197,14 +214,15 @@ def utc(ts):
 
 
 def ago(ts):
+    """Same wording and rounding as the public explorer's app.js."""
     d = max(0, int(time.time()) - int(ts))
     if d < 90:
-        return "%ds ago" % d
+        return "%ds ago" % round(d)
     if d < 5400:
-        return "%dm ago" % (d // 60)
+        return "%d min ago" % round(d / 60)
     if d < 172800:
-        return "%.1fh ago" % (d / 3600.0)
-    return "%dd ago" % (d // 86400)
+        return "%d h ago" % round(d / 3600)
+    return "%d d ago" % round(d / 86400)
 
 
 def parse_subver(subver):
@@ -248,7 +266,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS blocks(
   height INTEGER PRIMARY KEY, hash TEXT NOT NULL, prev TEXT, time INTEGER, bits INTEGER,
-  nonce TEXT, ntx INTEGER, ncargo INTEGER, reward INTEGER, miner TEXT);
+  nonce TEXT, size INTEGER, ntx INTEGER, ncargo INTEGER, reward INTEGER, miner TEXT);
 CREATE INDEX IF NOT EXISTS blocks_hash ON blocks(hash);
 CREATE TABLE IF NOT EXISTS txs(
   txid TEXT PRIMARY KEY, height INTEGER NOT NULL, idx INTEGER NOT NULL, coinbase INTEGER,
@@ -283,7 +301,14 @@ class Index:
         have = db.execute("SELECT name FROM sqlite_master WHERE name='meta'").fetchone()
         if have:
             row = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-            if row and int(row[0]) != SCHEMA_VERSION:
+            if row and int(row[0]) == 1:
+                # Version 1 -> 2 only adds blocks.size; old rows are filled on first use.
+                cols = [r[1] for r in db.execute("PRAGMA table_info(blocks)")]
+                if "size" not in cols:
+                    db.execute("ALTER TABLE blocks ADD COLUMN size INTEGER")
+                db.execute("UPDATE meta SET value=? WHERE key='schema'", (str(SCHEMA_VERSION),))
+                db.commit()
+            elif row and int(row[0]) != SCHEMA_VERSION:
                 raise RpcError("index %s has schema %s, this explorer needs %d: delete it and restart"
                                % (path, row[0], SCHEMA_VERSION))
         db.executescript(SCHEMA)
@@ -304,6 +329,10 @@ class Index:
     def meta(self, key, default=None):
         r = self.db().execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return r[0] if r else default
+
+    def set_block_size(self, height, size):
+        with self.db():
+            self.db().execute("UPDATE blocks SET size=? WHERE height=?", (size, height))
 
     def set_meta(self, key, value):
         self.db().execute("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)", (key, str(value)))
@@ -365,9 +394,11 @@ class Index:
                 for a in c.get("to") or []:
                     if isinstance(a, str):
                         db.execute("INSERT OR IGNORE INTO cargo_to VALUES(?,?)", (c["txid"], a))
-            db.execute("INSERT OR REPLACE INTO blocks VALUES(?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT OR REPLACE INTO blocks(height,hash,prev,time,bits,nonce,size,ntx,ncargo,reward,miner) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                        (height, blk["hash"], blk.get("previousblockhash"), int(blk.get("time", 0)),
-                        int(blk.get("bits", 0)), str(blk.get("nonce", 0)), len(txs),   # nonce is 64-bit unsigned
+                        int(blk.get("bits", 0)), str(blk.get("nonce", 0)),   # nonce is 64-bit unsigned
+                        int(blk.get("size", 0)), len(txs),
                         sum(1 for t in txs if (t.get("cargo") or {}).get("present")), reward, miner))
 
     # ---- reading ---------------------------------------------------------
@@ -592,7 +623,7 @@ class Explorer:
         return {"height": int(blk["height"]), "hash": blk["hash"], "prev": blk.get("previousblockhash"),
                 "time": int(blk.get("time", 0)), "bits": int(blk.get("bits", 0)),
                 "ntx": len(txs), "ncargo": sum(1 for t in txs if (t.get("cargo") or {}).get("present")),
-                "reward": reward, "miner": miner}
+                "reward": reward, "miner": miner, "size": blk.get("size")}
 
     def headers(self, count, before=None, tip=None):
         """Newest-first block summaries; from the index when it is current."""
@@ -603,8 +634,15 @@ class Explorer:
         if count and self.index and self.index.tip()[0] >= top:
             rows = self.index.recent_blocks(count, before=top + 1)
             if len(rows) == count and rows[0]["height"] == top:
-                return [{k: r[k] for k in ("height", "hash", "prev", "time", "bits", "ntx", "ncargo",
-                                           "miner", "reward")} for r in rows]
+                out = []
+                for r in rows:
+                    h = {k: r[k] for k in ("height", "hash", "prev", "time", "bits", "ntx", "ncargo",
+                                           "miner", "reward", "size")}
+                    if h["size"] is None:      # row from an older index: ask the node once and remember
+                        h["size"] = self.call("getblock", height=h["height"], verbosity=1).get("size")
+                        self.index.set_block_size(h["height"], h["size"])
+                    out.append(h)
+                return out
         out = []
         for h in range(top, top - count, -1):
             out.append(self._norm_header(self.call("getblock", height=h, verbosity=1)))
@@ -626,22 +664,31 @@ class Explorer:
             mining = self.call("getmininginfo")
         except RpcError:
             pass
-        hdrs = self.headers(min(HASHRATE_WINDOW + 1, tip + 1), tip=tip)
-        rate = hashrate(hdrs)
+        hdrs = self.headers(min(HASHRATE_INTERVALS + 2, tip + 1), tip=tip)
+        rate, avg, intervals = hashrate(hdrs)
+        next_bits = mining.get("difficulty_bits")
+        dvg = difficulty_vs_genesis(int(next_bits)) if next_bits else None
         return {
             "chain": info.get("chain"),
             "height": tip,
             "best_block_hash": info.get("bestblockhash"),
+            "genesis_hash": info.get("genesis"),
             "tip_time": info.get("tiptime"),
             "tip_time_utc": utc(info["tiptime"]) if info.get("tiptime") else None,
             "tip_age_seconds": max(0, int(time.time()) - int(info["tiptime"])) if info.get("tiptime") else None,
             "difficulty": round(difficulty(int(info.get("bits", 0))), 4) if info.get("bits") else None,
             "difficulty_bits": "0x%08x" % int(info["bits"]) if info.get("bits") else None,
-            "next_difficulty": round(difficulty(int(mining["difficulty_bits"])), 4) if mining.get("difficulty_bits") else None,
-            "expected_hashes_per_block": block_work(int(info["bits"])) if info.get("bits") else None,
-            "network_hashrate_hps": round(rate, 1) if rate else None,
+            "next_difficulty": round(difficulty(int(next_bits)), 4) if next_bits else None,
+            "next_bits": "0x%08x" % int(next_bits) if next_bits else None,
+            "difficulty_vs_genesis": round(dvg, 6) if dvg else None,
+            "expected_hashes_per_block": round(block_work(int(next_bits)), 3) if next_bits else None,
+            "network_hashrate_hps": round(rate, 3) if rate else None,
             "network_hashrate": fmt_hashrate(rate),
-            "hashrate_window_blocks": max(0, len(hdrs) - 1),
+            "avg_block_time_s": round(avg, 3) if avg else None,
+            "target_block_time_s": TARGET_SPACING,
+            "hashrate_window_intervals": intervals,
+            "hashrate_method": "public explorer: last up to 10 intervals, sum of expected hashes of the newer "
+                               "block of each interval / time span",
             "mempool_transactions": mining.get("mempooltransactions"),
             "node": {"version": info.get("version"), "commit": info.get("commit"),
                      "connections": info.get("connections"), "synced": info.get("synced"),
@@ -804,8 +851,9 @@ class Explorer:
         tip = int(info["height"])
         n = max(2, min(n, tip + 1, MAX_LIMIT))
         hdrs = self.headers(n, tip=tip)
-        rate = hashrate(hdrs)
         times = [h["time"] for h in hdrs]
+        span = times[0] - times[-1]
+        rate = sum(block_work(h["bits"]) for h in hdrs[:-1]) / span if span > 0 else None
         gaps = [times[i] - times[i + 1] for i in range(len(times) - 1)]
         miners = {}
         for h in hdrs:
@@ -868,35 +916,53 @@ class Explorer:
 # images or CDNs. Everything dynamic goes through esc().
 # --------------------------------------------------------------------------
 CSS = """
-:root{--bg:#070605;--raised:#12100c;--inset:#0c0b09;--gold:#c9a44a;--bright:#e8c878;--deep:#8a6d2e;
---text:#e8e0d0;--muted:#a89878;--line:#2a2418;--ok:#8fcf8f;--warn:#e0a060}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 Georgia,"Times New Roman",serif}
-a{color:var(--bright);text-decoration:none}a:hover{text-decoration:underline}
-header{padding:16px 28px 10px;border-bottom:1px solid var(--deep);display:flex;flex-wrap:wrap;gap:14px;align-items:center}
-header h1{margin:0;font-weight:normal;letter-spacing:.04em;color:var(--bright);font-size:24px}
-header h1 small{color:var(--muted);font-size:13px;margin-left:8px;letter-spacing:0}
-nav a{margin-right:14px;color:var(--gold)}nav a.on{color:#fff4d0;border-bottom:1px solid var(--gold)}
-form.s{margin-left:auto;display:flex;gap:6px}
-input,button{background:var(--inset);color:var(--text);border:1px solid var(--deep);padding:6px 8px;font:inherit}
-input.q{width:min(420px,60vw);font-family:Consolas,"DejaVu Sans Mono",monospace;font-size:13px}button{color:var(--bright);cursor:pointer}
-main{padding:16px 28px 40px}h2{font-weight:normal;color:var(--bright);margin:22px 0 8px;font-size:19px}
-.stats{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:14px}
-.stat{background:var(--raised);border:1px solid var(--line);padding:8px 14px;min-width:150px}
-.stat b{display:block;color:var(--gold);font-weight:normal;font-size:12px;text-transform:uppercase;letter-spacing:.08em}
-.stat span{font-family:Consolas,"DejaVu Sans Mono",monospace;color:#fff4d0}
-table{width:100%;border-collapse:collapse;background:var(--raised)}
-th{color:var(--gold);font-weight:normal;text-align:left;border-bottom:1px solid var(--deep);padding:7px 10px}
-td{padding:5px 10px;border-bottom:1px solid var(--line);font-family:Consolas,"DejaVu Sans Mono",monospace;font-size:13px;word-break:break-all}
+:root{--bg:#070605;--bg-raised:#12100c;--bg-inset:#0c0b09;--gold:#c9a44a;--gold-bright:#e8c878;--gold-deep:#8a6d2e;
+--text:#e8e0d0;--muted:#a89878;--line:rgba(201,164,74,.28);
+--serif:Palatino,"Palatino Linotype","Book Antiqua",Georgia,serif;
+--sans:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+--mono:ui-monospace,"Cascadia Code","SF Mono",Consolas,Menlo,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:var(--sans);line-height:1.55;-webkit-font-smoothing:antialiased}
+a{color:var(--gold-bright);text-underline-offset:.18em}a:hover{color:#fff4d0}
+.wrap{width:min(72rem,calc(100% - 2rem));margin-inline:auto}
+header{border-bottom:1px solid var(--line);background:rgba(7,6,5,.95)}
+header .wrap{display:flex;align-items:center;gap:1rem;padding:.65rem 0;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:.7rem;color:var(--gold-bright);text-decoration:none;font-family:var(--serif);font-size:1.3rem;font-weight:700;letter-spacing:.04em}
+.brand img{width:2.3rem;height:2.3rem;border-radius:50%;box-shadow:0 0 0 1px var(--line),0 0 16px rgba(201,164,74,.25)}
+.brand small{font-family:var(--sans);font-weight:400;color:var(--muted);font-size:.78rem;letter-spacing:0;margin-left:.1rem}
+nav.top{margin-left:auto;display:flex;gap:1rem;font-size:.92rem;flex-wrap:wrap}nav.top a{color:var(--muted);text-decoration:none}nav.top a:hover,nav.top a[aria-current="page"]{color:var(--gold-bright)}
+nav.sub{display:flex;gap:1rem;flex-wrap:wrap;font-size:.88rem;margin:.9rem 0 0}nav.sub a{color:var(--muted);text-decoration:none}nav.sub a:hover,nav.sub a[aria-current="page"]{color:var(--gold-bright)}
+form.search{display:flex;gap:.5rem;margin:1.4rem 0 0}
+form.search input{flex:1;min-width:0;background:var(--bg-inset);border:1px solid var(--line);color:var(--text);padding:.6rem .8rem;border-radius:6px;font:inherit;font-family:var(--mono);font-size:.92rem}
+form.search input:focus{outline:2px solid var(--gold-deep)}
+form.search button{background:var(--gold);color:#1a1408;border:0;border-radius:6px;padding:.6rem 1.1rem;font-weight:700;cursor:pointer;font-size:1rem}
+form.search button:hover{background:var(--gold-bright)}
+h1{font-family:var(--serif);color:var(--gold-bright);font-size:1.7rem;margin:1.6rem 0 .6rem;letter-spacing:.02em}
+h2{font-family:var(--serif);color:var(--gold-bright);font-size:1.25rem;margin:2rem 0 .6rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.8rem;margin-top:1.2rem}
+.card{background:var(--bg-raised);border:1px solid var(--line);border-radius:8px;padding:.8rem 1rem}
+.card .k{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.07em}
+.card .v{color:var(--gold-bright);font-family:var(--serif);font-size:1.45rem;font-weight:700;word-break:break-all}
+.card .v.s{font-size:1rem;font-family:var(--mono)}
+.stats{display:flex;flex-wrap:wrap;gap:.8rem;margin-bottom:14px}
+.stat{background:var(--bg-raised);border:1px solid var(--line);border-radius:8px;padding:.6rem 1rem;min-width:150px}
+.stat b{display:block;color:var(--muted);font-weight:normal;font-size:.8rem;text-transform:uppercase;letter-spacing:.07em}
+.stat span{font-family:var(--mono);color:var(--gold-bright)}
+table{width:100%;border-collapse:collapse;background:var(--bg-raised);border:1px solid var(--line);border-radius:8px;overflow:hidden;font-size:.93rem}
+th,td{text-align:left;padding:.5rem .75rem;border-bottom:1px solid rgba(201,164,74,.12);vertical-align:top}
+th{color:var(--gold);font-weight:normal;font-size:.8rem;text-transform:uppercase;letter-spacing:.06em;background:var(--bg-inset)}
+tr:last-child td{border-bottom:0}td{font-family:var(--mono);word-break:break-all}
 td.n,th.n{text-align:right}tr:hover td{background:#1a1710}
-dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px;background:var(--raised);border:1px solid var(--line);padding:10px 14px}
-dt{color:var(--gold)}dd{margin:0;font-family:Consolas,"DejaVu Sans Mono",monospace;font-size:13px;word-break:break-all}
-.banner{background:#1d1608;border:1px solid var(--deep);color:var(--warn);padding:8px 14px;margin-bottom:12px}
-.muted{color:var(--muted)}.cargo{color:var(--bright)}.pos{color:var(--ok)}.neg{color:var(--warn)}
-footer{color:var(--muted);font-size:13px;padding:0 28px 28px}
+.tw{overflow-x:auto}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 18px;background:var(--bg-raised);border:1px solid var(--line);border-radius:8px;padding:10px 14px}
+dt{color:var(--muted)}dd{margin:0;font-family:var(--mono);font-size:.92rem;word-break:break-all}
+.banner{background:#2a1710;border:1px solid #7a4a2a;color:#f0c8a0;padding:.6rem .9rem;border-radius:8px;margin:1rem 0}
+.muted{color:var(--muted)}.note{color:var(--muted);font-size:.88rem}.cargo{color:var(--gold-bright)}.pos{color:#8fd18f}.neg{color:#e0a080}
+footer{margin:3rem 0 2rem;color:var(--muted);font-size:.85rem;border-top:1px solid var(--line);padding-top:1rem}
 """
 
-NAV = [("/", "Home"), ("/blocks", "Blocks"), ("/cargo", "Cargo"), ("/peers", "Peers"),
-       ("/mempool", "Mempool"), ("/richlist", "Rich list"), ("/api/help", "API for AI")]
+TOP_NAV = [("https://q512.dev", "q512.dev"), ("/", "Latest blocks"), ("/peers", "Network"), ("/api/status", "API")]
+SUB_NAV = [("/blocks", "Blocks"), ("/cargo", "Cargo"), ("/peers", "Peers"), ("/mempool", "Mempool"),
+           ("/richlist", "Rich list"), ("/llms.txt", "API for AI")]
 
 
 def esc(v):
@@ -939,20 +1005,27 @@ def cargo_badge(c):
     return '<span class="cargo">cargo %d B</span>' % c.get("ciphertext_bytes", 0)
 
 
-def page(title, body, active="/", refresh=None, banner=None):
-    nav = "".join('<a href="%s"%s>%s</a>' % (u, ' class="on"' if u == active else "", esc(t)) for u, t in NAV)
+def page(title, body, active="/", refresh=None, banner=None, heading=None):
+    top = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t)) for u, t in TOP_NAV)
+    sub = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t)) for u, t in SUB_NAV)
     meta = '<meta http-equiv="refresh" content="%d">' % refresh if refresh else ""
     ban = '<div class="banner">%s</div>' % banner if banner else ""
+    head = "<h1>%s</h1>" % esc(heading) if heading else ""
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">%s"
-            "<title>%s \u2014 Q512 local explorer</title><style>%s</style></head><body>"
-            "<header><h1>Q512 local explorer <small>your own node, 127.0.0.1 only, read-only</small></h1>"
-            "<nav>%s</nav><form class=\"s\" action=\"/search\" method=\"get\">"
-            "<input class=\"q\" name=\"q\" placeholder=\"height, block hash, txid or q51... address\" "
-            "autocomplete=\"off\"><button type=\"submit\">Search</button></form></header>"
-            "<main>%s%s</main><footer>Data comes only from the q512d on this computer. Nothing is sent "
-            "anywhere else, and nothing here can spend, sign or mine. Cargo is shown by size only.</footer>"
-            "</body></html>") % (meta, esc(title), CSS, nav, ban, body)
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"theme-color\" content=\"#070605\">%s"
+            "<title>%s \u2014 Q512 local explorer</title><link rel=\"icon\" href=\"/assets/logo-96.png\">"
+            "<style>%s</style></head><body>"
+            "<header><div class=\"wrap\"><a class=\"brand\" href=\"/\"><img src=\"/assets/logo-96.png\" alt=\"\" width=\"37\" height=\"37\">"
+            "Q512 Explorer <small>local \u00b7 127.0.0.1 \u00b7 read-only</small></a>"
+            "<nav class=\"top\">%s</nav></div></header>"
+            "<main class=\"wrap\">"
+            "<form class=\"search\" action=\"/search\" method=\"get\" autocomplete=\"off\">"
+            "<input name=\"q\" type=\"text\" placeholder=\"Search by height, block hash, transaction hash or address\" "
+            "aria-label=\"Search\"><button type=\"submit\">Search</button></form>"
+            "<nav class=\"sub\">%s</nav>%s%s%s</main>"
+            "<div class=\"wrap\"><footer>Q512 local block explorer. Data comes only from the q512d on this computer; "
+            "nothing here can spend, sign or mine, and cargo is shown by size only.</footer></div>"
+            "</body></html>") % (meta, esc(title), CSS, top, sub, ban, head, body)
 
 
 def status_banner(st):
@@ -970,26 +1043,54 @@ def status_banner(st):
     return "<br>".join(msgs) or None
 
 
+def short_pub(h, a=16, b=6):
+    """Shortened like the public explorer: 16 + ellipsis + 6."""
+    return short(h, a, b)
+
+
+def pub_link(kind, ident, text):
+    return '<a href="/%s/%s" title="%s">%s</a>' % (kind, esc(ident), esc(ident), esc(text))
+
+
 def blocks_table(blocks):
+    """Latest-blocks table with the public explorer's columns."""
     rows = []
     for b in blocks:
-        rows.append([link("block", b["height"], str(b["height"])), esc(b["time_utc"]),
-                     esc(ago(b["time"])), esc(b["ntx"]), esc(b["ncargo"] or "-"),
-                     link("address", b["miner"], full=False), esc(b["reward_q512"]), link("block", b["hash"])])
-    return table(["Height", "Time", "Age", "Txs", "Cargo", "Miner", "Reward (Q512)", "Hash"], rows, numeric=(0, 3, 4, 6))
+        rows.append([pub_link("block", b["height"], "{:,}".format(b["height"])),
+                     pub_link("block", b["hash"], short_pub(b["hash"])),
+                     esc(ago(b["time"])), esc(b["time_utc"]), esc(b["ntx"]),
+                     esc("{:,} B".format(b["size"]) if b.get("size") is not None else "-"),
+                     esc(b["reward_q512"]),
+                     pub_link("address", b["miner"], short(b["miner"], 10, 6)) if b["miner"] else '<span class="muted">-</span>'])
+    return '<div class="tw">%s</div>' % table(["Height", "Hash", "Age", "Time (UTC)", "Txs", "Size", "Reward", "Mined by"],
+                                              rows, numeric=(4,))
+
+
+def card(label, value, small=False):
+    return '<div class="card"><div class="k">%s</div><div class="v%s">%s</div></div>' % (
+        esc(label), " s" if small else "", value)
 
 
 def render_home(st, blocks):
-    stats = "".join([
-        stat("Height", esc(st["height"])), stat("Difficulty", esc(st["difficulty"])),
-        stat("Network hashrate", esc(st["network_hashrate"])),
-        stat("Expected hashes / block", esc("{:,}".format(st["expected_hashes_per_block"] or 0))),
-        stat("Mempool", esc(st["mempool_transactions"])), stat("Peers", esc(st["node"]["connections"])),
-        stat("Node", esc("v%s" % st["node"]["version"]))])
-    body = ('<div class="stats">%s</div><h2>Recent blocks</h2>%s<p><a href="/blocks">More blocks</a> \u00b7 '
-            'hashrate is estimated from the last %s blocks \u00b7 page refreshes every 30 s</p>' %
-            (stats, blocks_table(blocks), esc(st["hashrate_window_blocks"])))
-    return page("Home", body, "/", refresh=30, banner=status_banner(st))
+    mp = st["mempool_transactions"]
+    avg = st["avg_block_time_s"]
+    cards = "".join([
+        card("Height", esc("{:,}".format(st["height"]))),
+        card("Last block", esc(ago(st["tip_time"]) if st["tip_time"] else "-")),
+        card("Est. network hashrate", esc(st["network_hashrate"])),
+        card("Avg block time (target %d s)" % st["target_block_time_s"], esc("%d s" % round(avg) if avg else "-")),
+        card("Difficulty (vs genesis)", esc("%.3f" % st["difficulty_vs_genesis"] if st["difficulty_vs_genesis"] else "-")),
+        card("Next-block bits", esc(st["next_bits"] or "-")),
+        card("Node connections", esc(st["node"]["connections"])),
+        card("Mempool", esc("%s tx" % mp if mp is not None else "-")),
+        card("Best block hash", esc(st["best_block_hash"]), True),
+        card("Genesis hash", esc(st["genesis_hash"] or "-"), True)])
+    body = ('<h1>Q512 Block Explorer</h1><div class="cards">%s</div>'
+            '<h2>Latest blocks</h2>%s<p class="note"><a href="/blocks?before=%d">Older blocks</a> \u00b7 '
+            'Hashrate is an estimate from block difficulty and timestamps (last %d intervals, same as the public '
+            'explorer). This page refreshes every minute.</p>' %
+            (cards, blocks_table(blocks), blocks[-1]["height"] if blocks else 0, st["hashrate_window_intervals"]))
+    return page("Home", body, "/", refresh=60, banner=status_banner(st))
 
 
 def render_blocks(d):
@@ -1231,7 +1332,7 @@ class App:
         arg = urllib.parse.unquote(parts[1]) if len(parts) > 1 else None
         if name == "":
             st = ex.status()
-            return render_home(st, [ex._decorate_header(h) for h in ex.headers(20)])
+            return render_home(st, [ex._decorate_header(h) for h in ex.headers(50)])
         if name == "blocks":
             before = qparam(q, "before")
             return render_blocks(ex.blocks(clamp(qparam(q, "limit"), 30, 1, 100, "limit"),
@@ -1258,6 +1359,17 @@ class App:
         raise NotFound("no such page")
 
 
+def _load_logo():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo-96.png"), "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+LOGO_PNG = _load_logo()      # the Q512 logo, shipped next to this file and served from here
+
+
 def make_handler(app):
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "q512-local-explorer"
@@ -1279,7 +1391,7 @@ def make_handler(app):
             self.send_header("Cache-Control", "no-store")
             # No scripts at all; inline style only; the search form posts to ourselves.
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+                             "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action 'self'; base-uri 'none'")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             for k, v in (extra or {}).items():
@@ -1311,6 +1423,8 @@ def make_handler(app):
             path = url.path
             api = path.startswith("/api/") or path == "/api"
             try:
+                if path == "/assets/logo-96.png":
+                    return self._send(200, LOGO_PNG, "image/png")
                 if path in ("/llms.txt", "/api/help"):
                     return self._send(200, LLMS_TXT.format(port=app.port, maxlimit=MAX_LIMIT), "text/plain; charset=utf-8")
                 if api:
