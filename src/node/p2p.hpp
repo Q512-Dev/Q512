@@ -159,6 +159,7 @@ struct P2PSyncStatus
     std::uint64_t local_height{0};
     std::uint64_t best_peer_height{0};  /* highest PoW-verified peer height */
     bool have_peer_height{false};
+    std::uint64_t best_advertised_height{0}; /* highest height a connected peer's hello advertised */
     std::uint64_t behind{0};            /* best_peer_height - local_height */
     bool synced{false};                 /* peers > 0, not behind, confirmed recently */
     bool mining_ready{true};
@@ -195,7 +196,12 @@ struct P2PSyncProgress
     bool estimated{false};               /* headers_total came from a checkpoint/time estimate */
     std::uint64_t local_height{0};
     std::uint64_t header_pow_checks{0};  /* RandomX checks run for headers since start */
+    std::uint64_t best_known_height{0};  /* max(local, peers' advertised/verified heights, received headers) */
 };
+
+/* Blocks a node may trail the best known height and still count as caught up
+   (per-block "accepted P2P block" lines instead of the sync summary). */
+inline constexpr std::uint64_t SYNC_LOG_CATCHUP_THRESHOLD = 10;
 
 class P2PServer
 {
@@ -302,6 +308,14 @@ public:
 
     /* v1.0.3 sync progress (read-only). */
     P2PSyncProgress GetSyncProgress();
+    /* True while the local tip trails the best known height by more than
+       SYNC_LOG_CATCHUP_THRESHOLD blocks (initial block download). */
+    bool IsInitialBlockDownload();
+    /* Called by the node for every accepted P2P block that became the tip.
+       While in initial block download it prints nothing (LogBlockProgress
+       prints the throttled summary); once caught up it returns true and the
+       caller prints the per-block line. */
+    bool ShouldLogAcceptedBlock(std::uint64_t local_height);
     std::uint64_t GetHeaderPowCheckCount() const { return verified_headers_.PowChecks(); }
 
 private:
@@ -454,6 +468,9 @@ private:
     std::atomic<bool> header_phase_active_{false};
     std::atomic<std::int64_t> last_header_progress_log_ms_{0};
     std::atomic<std::int64_t> last_block_progress_log_ms_{0};
+    std::atomic<std::uint64_t> block_progress_log_height_{0};
+    /* Highest height any peer advertised in its hello (never lowered). */
+    std::atomic<std::uint64_t> best_advertised_height_{0};
     void NoteVerifiedHeaderHeight(std::uint64_t height);
     /* v1.0.3 (1b): patience / eviction accounting for peers behind us. */
     void NoteBehindRequester(const std::shared_ptr<Peer>& peer);

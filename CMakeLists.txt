@@ -217,6 +217,10 @@ if(Q512_BUILD_TEST_SUITE)
     target_link_libraries(q512_header_cache_sync_tests PRIVATE q512_core)
     add_test(NAME q512_header_cache_sync_tests COMMAND q512_header_cache_sync_tests)
 
+    add_executable(q512_sync_log_progress_tests tests/unit/sync_log_progress_tests.cpp)
+    target_link_libraries(q512_sync_log_progress_tests PRIVATE q512_core)
+    add_test(NAME q512_sync_log_progress_tests COMMAND q512_sync_log_progress_tests)
+
     add_executable(q512_subver_tests tests/unit/subver_tests.cpp)
     target_link_libraries(q512_subver_tests PRIVATE q512_core)
     add_test(NAME q512_subver_tests COMMAND q512_subver_tests)

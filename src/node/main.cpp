@@ -24,6 +24,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -700,6 +701,8 @@ int main(
     q512::Mempool mempool;
     auto tip_notify = std::make_shared<std::function<void(const q512::BlockHash&, std::uint64_t)>>();
 
+    auto p2p_for_log = std::make_shared<std::atomic<q512::P2PServer*>>(nullptr);
+
     q512::P2PServer p2p(
         db,
         chain,
@@ -724,7 +727,11 @@ int main(
                 // Only log when the active tip moves. Storing a side-chain
                 // block used to reprint the same height/tip on every accept
                 // and looked like a relay loop.
-                if (chain.Tip() == q512::BlockHashOf(block)) {
+                // While catching up (initial block download) the P2P layer
+                // prints a throttled "sync: blocks ..." summary instead, so
+                // the console is not flooded with one line per block.
+                if (chain.Tip() == q512::BlockHashOf(block) &&
+                    p2p_for_log->load()->ShouldLogAcceptedBlock(chain.Height())) {
                     std::cout
                         << "accepted P2P block height="
                         << chain.Height()
@@ -749,6 +756,8 @@ int main(
             limits.probe_back_enabled = config.probe_back;
             return limits;
         }());
+
+    p2p_for_log->store(&p2p);
 
     if (!p2p.Start(
             config.p2p_port)) {

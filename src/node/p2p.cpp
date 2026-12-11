@@ -18,6 +18,8 @@
 #include <limits>
 #include <random>
 #include <iostream>
+#include <sstream>
+#include <iomanip>
 #include <utility>
 #include <unordered_set>
 #include <mutex>
@@ -2125,6 +2127,12 @@ bool P2PServer::HandleMessage(
 
         const bool first_hello = !peer->hello_received.exchange(true);
         peer->claimed_height = height;
+        {
+            std::uint64_t previous = best_advertised_height_.load();
+            while (height > previous &&
+                   !best_advertised_height_.compare_exchange_weak(previous, height)) {
+            }
+        }
         if (first_hello && !peer->inbound) {
             NoteOutboundHandshake(peer);
         }
@@ -3552,6 +3560,10 @@ P2PSyncStatus P2PServer::GetSyncStatus()
                 }
                 status.have_peer_height = true;
             }
+            if (peer->hello_received) {
+                status.best_advertised_height = std::max<std::uint64_t>(
+                    status.best_advertised_height, peer->claimed_height.load());
+            }
             const std::int64_t confirmed = peer->confirmed_ms.load();
             if (confirmed != 0 && now_ms - confirmed <= confirm_window) {
                 recent_confirm = true;
@@ -3783,6 +3795,11 @@ std::uint64_t ProgressTargetHeight(
 {
     estimated = false;
     std::uint64_t target = sync.have_peer_height ? sync.best_peer_height : 0;
+    /* A peer's verified height grows as its headers arrive, so it follows
+       the received count. The height it advertised in its hello is the
+       real target; without it the total collapsed to the received count. */
+    target = std::max(target, sync.best_advertised_height);
+    /* Kept after that peer disconnects, so the total does not drop mid-sync. */
     if (target > sync.local_height) return target;
     const Checkpoint* last = chain.Checkpoints().Last();
     if (last != nullptr && last->height > sync.local_height && last->timestamp != 0) {
@@ -3824,20 +3841,48 @@ void P2PServer::NoteVerifiedHeaderHeight(std::uint64_t height)
               << '\n';
 }
 
+bool P2PServer::IsInitialBlockDownload()
+{
+    const P2PSyncProgress progress = GetSyncProgress();
+    return progress.best_known_height >
+        progress.local_height + SYNC_LOG_CATCHUP_THRESHOLD;
+}
+
+bool P2PServer::ShouldLogAcceptedBlock(std::uint64_t local_height)
+{
+    /* Called from the block handler, which P2P runs with chain_mutex_ held,
+       so this must not take that lock: use atomics only. */
+    const std::uint64_t best = std::max({
+        local_height,
+        best_advertised_height_.load(),
+        headers_verified_height_.load()});
+    return best <= local_height + SYNC_LOG_CATCHUP_THRESHOLD;
+}
+
 void P2PServer::LogBlockProgress(std::uint64_t local_height)
 {
+    const P2PSyncProgress progress = GetSyncProgress();
+    const std::uint64_t total = progress.best_known_height;
+    if (total <= local_height + SYNC_LOG_CATCHUP_THRESHOLD) return;
+
     const std::int64_t now_ms = SteadyMilliseconds();
     std::int64_t last = last_block_progress_log_ms_.load();
     if (now_ms - last < SYNC_PROGRESS_LOG_INTERVAL_MS) return;
     if (!last_block_progress_log_ms_.compare_exchange_strong(last, now_ms)) return;
 
-    const P2PSyncProgress progress = GetSyncProgress();
-    const std::uint64_t total = std::max(progress.headers_total, progress.headers_verified);
-    if (total <= local_height) return;
-    std::cout << "sync: block " << local_height << " of " << total
-              << (progress.estimated && progress.headers_total > progress.headers_verified
-                      ? " (estimated)" : "")
-              << '\n';
+    const std::uint64_t previous_height = block_progress_log_height_.exchange(local_height);
+    std::ostringstream line;
+    line << "sync: blocks " << local_height << " of " << total
+         << " (" << (total > 0 ? local_height * 100 / total : 0) << "%)";
+    if (progress.estimated && progress.headers_total > progress.headers_verified) {
+        line << " (estimated)";
+    }
+    if (last > 0 && now_ms > last && local_height >= previous_height) {
+        const double rate = static_cast<double>(local_height - previous_height) * 1000.0 /
+            static_cast<double>(now_ms - last);
+        line << ", " << std::fixed << std::setprecision(1) << rate << " blk/s";
+    }
+    std::cout << line.str() << '\n';
 }
 
 void P2PServer::BeginHeaderPhase()
@@ -3854,7 +3899,10 @@ void P2PServer::BeginHeaderPhase()
 P2PSyncProgress P2PServer::GetSyncProgress()
 {
     P2PSyncProgress progress;
-    const P2PSyncStatus sync = GetSyncStatus();
+    P2PSyncStatus sync = GetSyncStatus();
+    /* Include heights advertised by peers that have since disconnected. */
+    sync.best_advertised_height = std::max(
+        sync.best_advertised_height, best_advertised_height_.load());
     progress.local_height = sync.local_height;
     progress.headers_verified = headers_verified_height_.load();
     progress.header_pow_checks = verified_headers_.PowChecks();
@@ -3865,6 +3913,8 @@ P2PSyncProgress P2PServer::GetSyncProgress()
     }
     progress.headers_verified = std::max(progress.headers_verified, progress.local_height);
     progress.headers_total = std::max(progress.headers_total, progress.headers_verified);
+    progress.best_known_height = std::max({progress.headers_total, progress.headers_verified,
+        progress.local_height, sync.best_advertised_height});
 
     const bool header_phase =
         header_phase_active_.load() && progress.local_height <= header_phase_base_.load();
