@@ -626,6 +626,16 @@ add_executable(q512_agent_safe_cargo_read_tests tests/unit/agent_safe_cargo_read
 target_link_libraries(q512_agent_safe_cargo_read_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_cargo_read_tests COMMAND q512_agent_safe_cargo_read_tests)
 
+# Runs the real q512-wallet-agent: --unlock / --password-fd, cargo.read and the
+# refusals at start. Unix only (fork/exec); the Windows agent is checked by hand under Wine.
+if(Q512_ENABLE_AGENT_SAFE AND NOT WIN32)
+add_executable(q512_agent_unlock_process_tests tests/unit/agent_unlock_process_tests.cpp)
+target_link_libraries(q512_agent_unlock_process_tests PRIVATE q512_core)
+target_compile_definitions(q512_agent_unlock_process_tests PRIVATE Q512_AGENT_BIN="$<TARGET_FILE:q512-wallet-agent>")
+add_dependencies(q512_agent_unlock_process_tests q512-wallet-agent)
+add_test(NAME q512_agent_unlock_process_tests COMMAND q512_agent_unlock_process_tests)
+endif()
+
 add_executable(q512_agent_safe_transport_tests tests/unit/agent_safe_transport_tests.cpp)
 target_link_libraries(q512_agent_safe_transport_tests PRIVATE q512_core)
 add_test(NAME q512_agent_safe_transport_tests COMMAND q512_agent_safe_transport_tests)

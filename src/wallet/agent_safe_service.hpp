@@ -21,8 +21,21 @@ public:
     /* One service instance is externally synchronized by its owning client. */
     using Submitter = std::function<NodeSubmissionResult(const Transaction&)>;
     explicit AgentSafeWalletService(Wallet& wallet, SpendingPolicy policy = {});
+    ~AgentSafeWalletService();
+    AgentSafeWalletService(const AgentSafeWalletService&) = delete;
+    AgentSafeWalletService& operator=(const AgentSafeWalletService&) = delete;
     AgentSafeWalletInfo ReadInfo(Network network, const std::vector<WalletOutput>& outputs) const;
-    /* v1.0.3 cargo.read (read-only). */
+    /* v1.0.4: let cargo.read unlock the wallet for the duration of one read.
+       The password is held in memory only (never logged, never sent over the
+       socket) and cleansed here on replacement and in the destructor. The caller
+       cleanses its own copy. An empty
+       password turns the feature off, which is the v1.0.3 behaviour:
+       cargo.read then answers wallet_locked. */
+    void SetCargoPassword(const std::string& password);
+    bool HasCargoPassword() const noexcept { return !cargo_password_.empty(); }
+    /* v1.0.3 cargo.read (read-only). With a cargo password set, a locked wallet
+       is unlocked only after the payload is known to carry cargo, used for the
+       one decryption, and locked again on every exit path. */
     CargoReadStatus ReadCargo(const Transaction& transaction, CargoReadResult& result) const;
     bool Prepare(const std::vector<WalletOutput>& available, const Bytes& recipient, Amount amount, std::uint64_t fee, TransactionProposal& proposal);
     bool Prepare(const std::vector<WalletOutput>& available, const Bytes& recipient, Amount amount, WalletFeePolicy fee_policy, TransactionProposal& proposal);
@@ -41,6 +54,6 @@ private:
     friend class AgentSafeWalletAdapter;
     struct PendingProposal { TransactionProposal view; std::vector<WalletOutput> available; Transaction unsigned_tx; std::optional<Transaction> authorized; std::optional<PendingHistoryArtifact> artifact; bool uncertain{false}; bool recovery_reserved{false}; };
     void RemoveProposal(std::vector<PendingProposal>::iterator proposal);
-    Wallet& wallet_; SpendingPolicy policy_; std::vector<PendingProposal> proposals_;
+    Wallet& wallet_; SpendingPolicy policy_; std::vector<PendingProposal> proposals_; std::string cargo_password_;
 };
 }

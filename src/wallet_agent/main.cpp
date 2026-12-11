@@ -1,3 +1,4 @@
+#include "compat/build_info.hpp"
 #include "consensus/chain_params.hpp"
 #include "miner/rpc_client.hpp"
 #include "wallet/agent_safe_adapter.hpp"
@@ -43,6 +44,8 @@ struct Config
     std::string rpc_host{"127.0.0.1"};
     std::uint16_t rpc_port{51213};
     q512::Network network{q512::Network::Mainnet};
+    bool unlock{false};
+    int password_fd{-1};
 };
 
 void Usage()
@@ -60,7 +63,14 @@ void Usage()
         << "  [--state=PATH] \\\n"
         << "  [--rpc-host=127.0.0.1] \\\n"
         << "  [--rpc-port=51213] \\\n"
-        << "  [--network=mainnet|testnet|regtest]\n";
+        << "  [--network=mainnet|testnet|regtest] \\\n"
+        << "  [--unlock [--password-fd=N]]\n"
+        << "\n"
+        << "--unlock lets cargo.read decrypt cargo. The wallet password is read\n"
+        << "once at start (hidden prompt, or from file descriptor N until EOF;\n"
+        << "on Windows use --password-fd=0 and pipe it in), checked, and kept in\n"
+        << "memory only. The wallet is unlocked for each cargo.read and locked\n"
+        << "again right after. There is no --password= option by design.\n";
 }
 
 bool ParsePort(const std::string& value, std::uint16_t& port)
@@ -115,6 +125,16 @@ bool ParseArguments(int argc, char** argv, Config& config)
             std::exit(0);
         }
 
+        if (arg == "--version") {
+            std::cout << "Q512 wallet agent " << q512::kVersionWithCommit << '\n';
+            std::exit(0);
+        }
+
+        if (arg == "--unlock") {
+            config.unlock = true;
+            continue;
+        }
+
         const auto split = arg.find('=');
 
         if (split == std::string::npos) {
@@ -151,6 +171,21 @@ bool ParseArguments(int argc, char** argv, Config& config)
                 return false;
             }
         }
+        else if (name == "--password-fd") {
+            std::uint16_t fd = 0;
+            try {
+                std::size_t used = 0;
+                const unsigned long parsed = std::stoul(value, &used);
+                if (used != value.size() || parsed > 1023) {
+                    return false;
+                }
+                fd = static_cast<std::uint16_t>(parsed);
+            }
+            catch (...) {
+                return false;
+            }
+            config.password_fd = fd;
+        }
         else if (name == "--network") {
             if (!ParseNetwork(value, config.network)) {
                 return false;
@@ -165,7 +200,8 @@ bool ParseArguments(int argc, char** argv, Config& config)
         !config.wallet.empty() &&
         !config.socket.empty() &&
         !config.token_dir.empty() &&
-        !config.audit.empty();
+        !config.audit.empty() &&
+        (config.unlock || config.password_fd < 0);
 }
 
 std::string U8(const std::filesystem::path& path)
@@ -279,6 +315,38 @@ int main(int argc, char** argv)
     wallet.Lock();
 
     q512::AgentSafeWalletService service(wallet);
+
+    if (config.unlock) {
+        /* The password is read once, checked against the wallet file, and then
+           kept in the service (memory only) for per-read unlocking by
+           cargo.read. The wallet stays locked between reads. */
+        std::string password;
+        const bool got =
+            config.password_fd >= 0
+                ? q512::wallet_cli::ReadPasswordFromFd(
+                      config.password_fd,
+                      password)
+                : q512::wallet_cli::ReadPasswordInteractively(
+                      password);
+
+        if (!got) {
+            std::cerr << "unable to read the wallet password\n";
+            q512::wallet_cli::CleansePassword(password);
+            return 1;
+        }
+
+        const bool correct = wallet.Unlock(password);
+        wallet.Lock();
+
+        if (!correct) {
+            std::cerr << "wrong wallet password\n";
+            q512::wallet_cli::CleansePassword(password);
+            return 1;
+        }
+
+        service.SetCargoPassword(password);
+        q512::wallet_cli::CleansePassword(password);
+    }
 
     q512::AgentSafeWalletAdapter adapter(
         service,
@@ -467,7 +535,10 @@ int main(int argc, char** argv)
         << "socket=" << config.socket << '\n'
         << "wallet_locked="
         << (wallet.IsLocked() ? "true" : "false")
-        << '\n';
+        << '\n'
+        << "cargo_unlock="
+        << (service.HasCargoPassword() ? "on" : "off")
+        << std::endl;
 
     int result = 0;
 

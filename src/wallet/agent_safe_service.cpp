@@ -40,8 +40,28 @@ std::size_t AgentSafeWalletService::GetRecoverySlotCount()const noexcept{return 
 bool AgentSafeWalletService::HasPendingRecoveryArtifact(const Hash256&id)const{const auto it=std::find_if(proposals_.begin(),proposals_.end(),[&](const auto& proposal){return proposal.view.id==id;});return it!=proposals_.end()&&it->uncertain&&it->authorized.has_value()&&it->artifact.has_value()&&!it->artifact->encrypted_wallet_file.empty();}
 bool AgentSafeWalletService::UpdatePolicy(const SpendingPolicy& policy){if(!MoneyRange(policy.maximum_amount)||policy.maximum_amount<=0||policy.maximum_fee>static_cast<std::uint64_t>(MAX_MONEY)||policy.allowed_recipients.size()>128)return false;for(const auto& recipient:policy.allowed_recipients)if(recipient.size()!=LEGACY_OWNER_COMMITMENT_SIZE)return false;policy_=policy;return true;}
 
+AgentSafeWalletService::~AgentSafeWalletService()
+{
+    if (!cargo_password_.empty()) OPENSSL_cleanse(cargo_password_.data(), cargo_password_.size());
+}
+
+void AgentSafeWalletService::SetCargoPassword(const std::string& password)
+{
+    if (!cargo_password_.empty()) OPENSSL_cleanse(cargo_password_.data(), cargo_password_.size());
+    cargo_password_ = password;
+}
+
 CargoReadStatus AgentSafeWalletService::ReadCargo(const Transaction& transaction, CargoReadResult& result) const
 {
+    CargoReadStatus status = ReadCargoForWallet(wallet_, transaction, result);
+    if (status != CargoReadStatus::WalletLocked || cargo_password_.empty()) return status;
+    /* The payload carries cargo and the wallet is locked: unlock for this one
+       read. The guard locks the wallet again however this function exits. */
+    struct Relock {
+        Wallet& wallet;
+        ~Relock() { wallet.Lock(); }
+    } relock{wallet_};
+    if (!wallet_.Unlock(cargo_password_)) return CargoReadStatus::WalletLocked;
     return ReadCargoForWallet(wallet_, transaction, result);
 }
 }

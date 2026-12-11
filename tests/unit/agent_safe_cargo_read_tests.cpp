@@ -8,6 +8,8 @@
 #include "crypto/hash.hpp"
 #include "test_require.hpp"
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <unistd.h>
 using namespace q512;
 
@@ -101,9 +103,59 @@ int main() {
     served = plain;  // node returns a different tx: rejected
     Q512_REQUIRE(Has(call(read, "{\"txid\":\"" + mine_id_hex + "\",\"height\":5}"), "not_found"));
 
-    // Locked wallet.
+    // Locked wallet: without a cargo password the agent never unlocks it.
     w.Lock();
+    Q512_REQUIRE(!service.HasCargoPassword());
     Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + mine_hex + "\"}"), "wallet_locked"));
+    Q512_REQUIRE(w.IsLocked());
+
+    // v1.0.4: with the wallet password held in the service, cargo.read unlocks
+    // for the one read and locks the wallet again on every exit path.
+    service.SetCargoPassword("pw");
+    Q512_REQUIRE(service.HasCargoPassword() && w.IsLocked());
+    r = call(read, "{\"tx\":\"" + mine_hex + "\"}");
+    Q512_REQUIRE(Has(r, "\"ok\":true"));
+    Q512_REQUIRE(Has(r, "\"plaintext_hex\":\"" + ToHex(Bytes(text.begin(), text.end())) + "\""));
+    Q512_REQUIRE(Has(r, "\"untrusted\":true"));
+    Q512_REQUIRE(w.IsLocked());
+    // Node-lookup form, then every error path leaves the wallet locked.
+    served = mine;
+    Q512_REQUIRE(Has(call(read, "{\"txid\":\"" + mine_id_hex + "\",\"height\":5}"), "\"ok\":true"));
+    Q512_REQUIRE(w.IsLocked());
+    r = call(read, "{\"tx\":\"" + ToHex(SerializeTransaction(CargoTx(bin, other.EncryptionPublicKey()))) + "\"}");
+    Q512_REQUIRE(Has(r, "not_for_this_wallet") && w.IsLocked());
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + ToHex(SerializeTransaction(plain)) + "\"}"), "no_cargo") && w.IsLocked());
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"zz\"}"), "malformed_payload") && w.IsLocked());
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + mine_hex + "\",\"x\":1}"), "schema_error") && w.IsLocked());
+    // A token without the read capability is denied and nothing is unlocked.
+    Q512_REQUIRE(Has(call(prepare, "{\"tx\":\"" + mine_hex + "\"}"), "capability_denied") && w.IsLocked());
+    Q512_REQUIRE(Has(call("0000", "{\"tx\":\"" + mine_hex + "\"}"), "\"ok\":false") && w.IsLocked());
+
+    // Wrong password: reads fail as wallet_locked and the wallet stays locked.
+    service.SetCargoPassword("not-the-password");
+    r = call(read, "{\"tx\":\"" + mine_hex + "\"}");
+    Q512_REQUIRE(Has(r, "wallet_locked") && !Has(r, "plaintext_hex") && w.IsLocked());
+    // Clearing the password restores the v1.0.3 behaviour.
+    service.SetCargoPassword("pw");
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + mine_hex + "\"}"), "\"ok\":true"));
+    service.SetCargoPassword("");
+    Q512_REQUIRE(!service.HasCargoPassword());
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + mine_hex + "\"}"), "wallet_locked") && w.IsLocked());
+
+    // An already unlocked wallet (tests, GUI-style callers) is left as it was.
+    Q512_REQUIRE(w.Unlock("pw"));
+    service.SetCargoPassword("pw");
+    Q512_REQUIRE(Has(call(read, "{\"tx\":\"" + mine_hex + "\"}"), "\"ok\":true") && !w.IsLocked());
+    w.Lock();
+    service.SetCargoPassword("pw");
+
+    // The password never reaches the audit log or any reply.
+    {
+        std::ifstream audit(root + "/audit"); std::stringstream all; all << audit.rdbuf();
+        Q512_REQUIRE(!all.str().empty() && !Has(all.str(), "pw") && !Has(all.str(), "not-the-password"));
+    }
+    Q512_REQUIRE(!Has(call(read, "{\"tx\":\"" + mine_hex + "\"}"), "\"pw\""));
+    w.Lock();
 
     // RPC helpers.
     std::uint64_t h = 0;
