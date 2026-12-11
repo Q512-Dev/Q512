@@ -11,7 +11,7 @@ carry up to **512 bytes of encrypted cargo** in any format.
   permanent 1 Q512 tail. No premine.
 - **Ticker:** Q512. Addresses are Bech32 with the `q5` prefix.
 
-> Status: **mainnet launch, release v1.0.0.** Fair launch: no premine, no
+> Status: **mainnet launch, release v1.0.3.** Fair launch: no premine, no
 > developer reward, no warm-up (block 1 pays the full 25 Q512). Testnet and
 > regtest keep development genesis blocks.
 
@@ -240,7 +240,87 @@ and small files packed together; the **Cargo** page shows the live byte
 count out of 512). Cargo is permanent and paid for by the byte: it is not a
 storage locker. **Unload cargo** decrypts cargo sent to this wallet into a
 `cargo-unloaded` folder after a warning. The **AI port** page is a preview of
-per-session approvals; no agent can connect yet.
+per-session approvals. Agents connect through the separate
+`q512-wallet-agent` program (see "Agent-Safe and cargo.read" below), not
+through that page.
+
+## What's new in v1.0.3
+
+### Checkpoints
+
+v1.0.3 ships a small table of built-in checkpoints (block hashes at fixed
+heights, plus one near the tip at release time). A block or header at a
+checkpoint height must match, and no reorganisation can undo a block at or
+below a checkpoint the chain has reached. Checkpoints never change which
+blocks are valid. Details: [`docs/checkpoints.md`](docs/checkpoints.md).
+
+`--checkpoint-skip-sigs` (or `checkpointskipsigs=1` in the conf), off by
+default, skips only the ML-DSA signature checks for blocks below the last
+checkpoint during the first sync. Proof of work and every other rule still
+apply, and nothing at or above the last checkpoint is skipped.
+
+### Sync progress
+
+While a node catches up it prints throttled progress lines, at most one
+every 10 seconds:
+
+```
+sync: headers 128 verified of 4357 (estimated)
+sync: blocks 1200 of 4362 (27%), 45.0 blk/s
+```
+
+During initial block download (more than 10 blocks behind the best known
+height) the per-block `accepted P2P block` lines are replaced by that
+summary; once caught up, the per-block line is printed again.
+
+`getblockchaininfo` adds `syncstage`, `headersverified`, `headerstotal`,
+`headerstotalestimated` and `headerpowchecks`. `getpeerinfo` adds
+`syncstage`, `headersverified` and `headerstotal`. The total is the best
+known target: the highest height peers advertised, the checkpoint/time
+estimate, or the headers received so far. Headers are proof-of-work checked
+once per node through a shared cache, so several peers no longer repeat the
+same work.
+
+### Peer version (subver)
+
+After the handshake, v1.0.3 nodes exchange a `subver` message with their
+version, shown as `subver` in `getpeerinfo`. Older peers show `<=1.0.2`.
+
+### Builder RPC
+
+New loopback-only RPC methods for wallets, explorers and tools: `getblock`
+by hash or height, `gettransaction`, `getaddressbalance`, `getrichlist`,
+`listcargo`, and `waitfornewblock` with transaction and cargo counts. See
+[`docs/rpc.md`](docs/rpc.md).
+
+### Agent-Safe and cargo.read
+
+`q512-wallet-agent` is included in the Linux and Windows packages. It lets a
+local program or AI agent read cargo sent to your wallet without holding
+your keys. On Linux/macOS it listens on a Unix socket, on Windows on a local
+named pipe (`\\.\pipe\NAME`) that only your own user can open. `cargo.read`
+needs only the read token and returns the cargo marked `"untrusted": true`:
+show it, never run it or follow links in it. See
+[`docs/rpc.md`](docs/rpc.md) and the package README.
+
+### Command-line cargo (expert mode)
+
+`q512-wallet send ... --cargo=FILE --cargo-key=RECIPIENT_CARGO_KEY --expert`
+attaches cargo, and `q512-wallet unload --wallet=... --out=DIR --expert`
+decrypts received cargo. Expert mode is off unless you pass `--expert` or
+put `expert=1` in the file given to `--conf`.
+
+### Cargo templates
+
+[`contrib/cargo-templates`](contrib/cargo-templates) has an SDK starter
+(`q512cargo.py`, with an `AgentSafe` client for the Unix socket and the
+Windows named pipe), an AI-agent guide, and chained-cargo and
+art-provenance demos.
+
+### Pool mining
+
+A standalone QuantumX pool miner is at
+<https://github.com/Q512-Dev/quantumx>.
 
 ## Building (Linux)
 

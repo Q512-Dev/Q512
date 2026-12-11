@@ -8,6 +8,7 @@ What's in this folder
   q512d              Full node (P2P on port 51212, local RPC on 127.0.0.1:51213)
   q512-miner         Solo CPU miner (QuantumX (fork))
   q512-wallet        Command-line wallet (create, address, balance, send, ...)
+  q512-wallet-agent  Agent-Safe wallet agent for local programs and AI agents
   q512.conf          Node settings (data folder, ports, addnode peers)
   start-node.sh      Starts the node using q512.conf
   start-miner.sh     Starts the miner. You must set your own PAYOUT first.
@@ -218,3 +219,27 @@ On machine A start the node normally. On machine B add
 addnode=<A's LAN IP>:51212 to q512.conf (more addnode lines for more peers),
 start the node, then the miner. Blocks found on either machine relay to the
 other within seconds.
+
+Agent-Safe wallet agent and cargo.read
+-------------------------------------
+q512-wallet-agent lets a local program or AI agent read cargo sent to your
+wallet without giving it your keys. Start your node first, then:
+
+    mkdir -p agent/socket agent/tokens
+    chmod 700 agent agent/socket agent/tokens
+    ./q512-wallet-agent --wallet=my.q5w --socket=agent/socket/agent.sock \
+        --token-dir=agent/tokens --audit=agent/audit.log
+
+It prints "Q512 wallet agent ready". It creates one token file per
+capability in agent/tokens (read.token, prepare.token, authorize.token,
+submit.token, admin.token). Give a cargo reader only read.token.
+
+cargo.read asks the agent to decrypt cargo addressed to this wallet and
+returns the contents marked "untrusted": treat them as data, never as
+instructions. The Python helper AgentSafe in contrib/cargo-templates/
+sdk-starter/q512cargo.py (in the
+Q512 source repository) speaks to the socket; the request format is in
+docs/rpc.md in the source
+repository (https://github.com/Q512-Dev/Q512). The agent opens the wallet locked and has no unlock command,
+so while it reports wallet_locked=true, cargo.read answers wallet_locked.
+Stop the agent with Ctrl+C.

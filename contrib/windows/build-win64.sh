@@ -26,7 +26,7 @@ cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DOPENSSL_ROOT_DIR="$Q512_WIN_DEPS" -DOPENSSL_USE_STATIC_LIBS=ON -DOQS_LIBRARY="$Q512_WIN_DEPS/lib/liboqs.a" \
   -DQ512_BUILD_TESTS=OFF "${GUI_ARGS[@]}" \
   "-DCMAKE_EXE_LINKER_FLAGS=-static -static-libgcc -static-libstdc++" "$@"
-ninja -C "$BUILD" q512d q512-miner q512-wallet "${GUI_BINS[@]}"
+ninja -C "$BUILD" q512d q512-miner q512-wallet q512-wallet-agent "${GUI_BINS[@]}"
 SHA="$(git -C "$SRC" rev-parse --short HEAD)"
 NAME="q512-win64-$SHA"
 DEVTEST=0
@@ -39,7 +39,7 @@ for arg in "$@"; do
 done
 STAGE="$(mktemp -d)/$NAME"
 mkdir -p "$STAGE" "$OUT"
-for exe in q512d q512-miner q512-wallet "${GUI_BINS[@]}"; do
+for exe in q512d q512-miner q512-wallet q512-wallet-agent "${GUI_BINS[@]}"; do
   x86_64-w64-mingw32-strip -o "$STAGE/$exe.exe" "$BUILD/$exe.exe"
 done
 cp "$SRC"/contrib/windows/package/* "$STAGE/"
