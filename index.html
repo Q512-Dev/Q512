@@ -396,23 +396,24 @@ build/q512-genesis-miner 1796400133 1 8012189769</code></pre>
 
       <section id="download">
         <h2>Downloads</h2>
-        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.2">v1.0.2</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512.conf and the start scripts.</p>
+        <p>Release <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3">v1.0.3</a>. Static builds, no extra libraries needed. Each archive contains the wallet window (q512-gui), q512d, q512-miner, q512-wallet, q512-wallet-agent, q512.conf and the start scripts.</p>
         <div class="downloads">
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.2/q512-win64-1740ed9.zip">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/q512-win64-cf02357.zip">
             Windows 10/11 x64
-            <span class="sub">q512-win64-1740ed9.zip</span>
+            <span class="sub">q512-win64-cf02357.zip</span>
           </a>
-          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.2/q512-linux64-1740ed9.tar.gz">
+          <a class="btn" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/q512-linux64-cf02357.tar.gz">
             Linux x86_64
-            <span class="sub">q512-linux64-1740ed9.tar.gz · needs an X11 display for the wallet window</span>
+            <span class="sub">q512-linux64-cf02357.tar.gz · needs an X11 display for the wallet window</span>
           </a>
         </div>
-        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.2/SHA256SUMS.txt">SHA256SUMS.txt</a> <a class="btn-ghost" href="/whitepaper.pdf">Whitepaper (PDF)</a></p>
+        <p><a class="btn-ghost" href="https://github.com/Q512-Dev/Q512/releases/download/v1.0.3/SHA256SUMS.txt">SHA256SUMS.txt</a> <a class="btn-ghost" href="/whitepaper.pdf">Whitepaper (PDF)</a></p>
         <div class="sums">
           <p class="label">SHA256 (check before you run anything):</p>
-          <pre><code>365135433a27f051408e721e77ef76da06fb1b4b865604256a9c416f12501e6c  q512-win64-1740ed9.zip
-9d1182c6367adbe6c2e3fcbee733c8dc72a16ec2b41c8d938e17b189c77bd24c  q512-linux64-1740ed9.tar.gz</code></pre>
+          <pre><code>eb763bde50574d0708f19a3b93afee4d3030f4b0d7ca0089442520f267d2d4e6  q512-win64-cf02357.zip
+c5d320583c2db434fa5357336f056739b98126918d5421ad2082b0670600c550  q512-linux64-cf02357.tar.gz</code></pre>
         </div>
+        <p class="note">Windows Defender and some antivirus tools commonly flag open-source miners, including q512-miner. If that happens, check the archive's SHA256 against the release before you run it.</p>
         <p>Or build from source: <a href="https://github.com/Q512-Dev/Q512">github.com/Q512-Dev/Q512</a> (CMake 3.20+, C++20, Boost, OpenSSL 3, LMDB, liboqs 0.15.0; SDL2 for the wallet window). The README has the build steps.</p>
         <p>QBot is a local, read-only AI helper that runs next to your node. It cannot send coins. Release <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">v0.1.2</a>.</p>
         <div class="downloads">
@@ -451,13 +452,13 @@ rpcport=51213
           <li>
             <p>Stock RandomX/Monero miners (for example XMRig) are not compatible. Mine with the bundled q512 miner (<code>q512-miner</code> or the Mining page in <code>q512-gui</code>). In the wallet window open Mining, paste your own q51&hellip; address as the payout address, choose threads and priority, and press Start mining. Nothing fills in a payout for you. Or from the command line:</p>
             <pre><code>q512-miner --rpc-port=51213 --threads=8 --priority=belownormal --payout-address=q51...</code></pre>
-            <p>At launch mining is solo only. Mined coins become spendable after 100 blocks.</p>
+            <p>Mine solo with the bundled q512-miner, or pool-mine with the <a href="https://github.com/Q512-Dev/quantumx">QuantumX miner</a>. Mined coins become spendable after 100 blocks.</p>
           </li>
         </ol>
 
         <h3>Roadmap</h3>
         <ul>
-          <li>P2Q512 pooled mining payouts (the pool companion exists but payouts are disabled)</li>
+          <li>Community pools are running; the project's own P2Q512 pool code is on hold.</li>
           <li>Linux arm64 binaries, once testing is complete</li>
           <li>QBot (v0.1.2): a local, read-only AI helper for your node. Send, cargo and mining control are not in this version.</li>
         </ul>
@@ -470,7 +471,8 @@ rpcport=51213
           <li>Whitepaper (PDF): <a href="https://q512.dev/whitepaper.pdf">https://q512.dev/whitepaper.pdf</a></li>
           <li>Block Explorer: <a href="https://explorer.q512.dev">https://explorer.q512.dev</a></li>
           <li>Source: <a href="https://github.com/Q512-Dev/Q512">https://github.com/Q512-Dev/Q512</a></li>
-          <li>Release v1.0.2: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.2">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.2</a></li>
+          <li>Release v1.0.3: <a href="https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3">https://github.com/Q512-Dev/Q512/releases/tag/v1.0.3</a></li>
+          <li>QuantumX miner: <a href="https://github.com/Q512-Dev/quantumx">https://github.com/Q512-Dev/quantumx</a></li>
           <li>QBot: <a href="https://github.com/Q512-Dev/qbot">https://github.com/Q512-Dev/qbot</a></li>
           <li>QBot v0.1.2: <a href="https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2">https://github.com/Q512-Dev/qbot/releases/tag/v0.1.2</a></li>
           <li>Announcement: <a href="https://bitcointalk.org/index.php?topic=5601806.0">Bitcointalk ANN</a></li>
