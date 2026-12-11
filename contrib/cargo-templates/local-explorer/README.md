@@ -164,3 +164,53 @@ still building" before it trusts a number.
 - Peers shown are your node's own connections, including their IP addresses. Use
   `--mask-peer-ips` before sharing a screenshot.
 - Single-process `ThreadingHTTPServer`: fine for you and your bots, not for the public internet.
+
+## Add-ons
+
+Add-ons are single `.py` files in `addons/` next to `explorer.py` (override with `--addons-dir DIR`,
+disable with `--no-addons`). At startup every `*.py` not starting with `_` is loaded, sorted by name,
+and its `register(app)` is called. Restart the explorer after adding or changing a file.
+
+`app` gives an add-on:
+
+| Call | Effect |
+|---|---|
+| `app.add_page(path, handler, nav_label=None, refresh=None)` | HTML page at `path`; `handler(query)` returns the body, wrapped in the explorer's layout. `nav_label` adds a nav link. `refresh` sets a meta refresh in seconds |
+| `app.add_api(path, handler, description="")` | JSON endpoint at `/api/addon/<name><path>` (`path=""` is the add-on root); `handler(query, parts)` returns a dict |
+| `app.rpc(method, **params)` | read-only node RPC, same allowlist as the explorer |
+| `app.explorer`, `app.index` | the data layer (`status()`, `blocks()`, `block()`, ...) and the SQLite index (`None` with `--no-index`) |
+| `app.options` | `{"watch": address or None}` from `--watch` / `Q512_WATCH` |
+| `app.esc`, `app.q512`, `app.ago`, `app.short` | formatting helpers |
+
+Rules: built-in paths (`/blocks`, `/peers`, ...) are reserved; page paths must be unique. A failing
+add-on is logged to stderr and listed on `/addons` (JSON: `/api/addons`); the explorer keeps running.
+With `--api-only` the JSON endpoints of add-ons still work and their HTML pages are off. Loaded add-on
+endpoints are listed at the end of `/llms.txt`. Add-on pages get the same strict CSP (no scripts) and
+Host check as the rest. Only install add-ons you trust: they run inside the explorer process.
+
+Minimal add-on, save as `addons/tip_age.py`:
+
+```python
+def register(app):
+    def data(q, parts):
+        st = app.explorer.status()
+        return {"height": st["height"], "tip_age_seconds": st["tip_age_seconds"]}
+
+    def body(q):
+        d = data(None, None)
+        return "<h1>Tip age</h1><p>Height %s, last block %s s ago.</p>" % (d["height"], d["tip_age_seconds"])
+
+    app.add_api("", data, "tip height and age of the last block")
+    app.add_page("/tip-age", body, nav_label="Tip age", refresh=30)
+```
+
+Then open `/tip-age` and `/api/addon/tip_age`.
+
+Starter dashboard: `addons/dashboard.py` adds `/dashboard` (refreshes every 30 s) and
+`/api/addon/dashboard`. It ships in `addons/`. To install or update it:
+
+    mkdir -p addons && curl -Lo addons/dashboard.py https://raw.githubusercontent.com/Q512-Dev/Q512/main/contrib/cargo-templates/local-explorer/addons/dashboard.py
+
+Watch one address on the dashboard with `--watch q5EXAMPLE...` or `Q512_WATCH=q5EXAMPLE...`. Its
+balance comes from the index; with `--no-index` the node's `getaddressbalance` is used and the page
+says the index is off.

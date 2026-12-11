@@ -21,6 +21,7 @@ Every page has a JSON twin under /api/. The web server binds loopback only.
 import argparse
 import datetime
 import html
+import importlib.util
 import http.server
 import json
 import os
@@ -1007,7 +1008,8 @@ def cargo_badge(c):
 
 def page(title, body, active="/", refresh=None, banner=None, heading=None):
     top = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t)) for u, t in TOP_NAV)
-    sub = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t)) for u, t in SUB_NAV)
+    sub = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t))
+                  for u, t in list(SUB_NAV) + ADDON_NAV)
     meta = '<meta http-equiv="refresh" content="%d">' % refresh if refresh else ""
     ban = '<div class="banner">%s</div>' % banner if banner else ""
     head = "<h1>%s</h1>" % esc(heading) if heading else ""
@@ -1282,6 +1284,8 @@ class App:
     def __init__(self, ex, port, html_enabled=True, allow_origin=None):
         self.ex, self.port, self.html_enabled = ex, port, html_enabled
         self.allow_origin = allow_origin      # one loopback web origin allowed to fetch /api/ (CORS), or None
+        self.addon_pages, self.addon_apis, self.addon_status = {}, {}, []
+        self.addon_options, self.addons_dir = {}, None
 
     # ---- JSON (layer 1) ----------------------------------------------------
     def api(self, path, q):
@@ -1289,8 +1293,12 @@ class App:
         parts = [p for p in path.split("/") if p]          # ["api", name, arg]
         name = parts[1] if len(parts) > 1 else ""
         arg = urllib.parse.unquote(parts[2]) if len(parts) > 2 else None
-        if len(parts) > 3:
+        if len(parts) > 3 and name != "addon":
             raise NotFound("no such endpoint")
+        if name == "addon":
+            return self.addon_api(parts[2:], q)
+        if name == "addons":
+            return {"addons_dir": self.addons_dir, "addons": self.addon_status}
         if name == "status":
             return ex.status()
         if name == "blocks":
@@ -1324,6 +1332,42 @@ class App:
                            clamp(qparam(q, "timeout"), 25, 1, 30, "timeout"))
         raise NotFound("no such endpoint; see /api/help")
 
+    def addon_api(self, rest, q):
+        if not rest:
+            return {"addons": [{"name": e["name"], "status": e["status"], "endpoints": e["apis"]}
+                               for e in self.addon_status]}
+        name = urllib.parse.unquote(rest[0]).lower()
+        tail = [urllib.parse.unquote(p) for p in rest[1:]]
+        # longest registered path that prefixes the request
+        best = None
+        for (n, path), (handler, desc) in self.addon_apis.items():
+            if n != name:
+                continue
+            segs = [p for p in path.split("/") if p]
+            if tail == segs:                      # exact match on the registered path
+                best = (len(segs), handler)
+                break
+        if best is None:
+            raise NotFound("no such add-on endpoint; see /api/addons")
+        try:
+            return best[1](q, tail[best[0]:])
+        except (RpcError, BadRequest, NotFound):
+            raise
+        except Exception as e:
+            raise RpcError("add-on %s failed: %s: %s" % (name, type(e).__name__, e))
+
+    def llms(self):
+        text = LLMS_TXT.format(port=self.port, maxlimit=MAX_LIMIT)
+        if self.addon_status:
+            text += "\n## Add-ons\nGET /api/addons                      loaded and failed add-ons\n"
+            for e in self.addon_status:
+                if e["status"] != "loaded":
+                    text += "# %s: failed to load\n" % e["name"]
+                    continue
+                for a in e["apis"]:
+                    text += "GET %-32s %s\n" % (a["path"], a["description"] or ("add-on " + e["name"]))
+        return text
+
     # ---- HTML (layer 2): the same data, rendered ------------------------
     def html_page(self, path, q):
         ex = self.ex
@@ -1333,6 +1377,20 @@ class App:
         if name == "":
             st = ex.status()
             return render_home(st, [ex._decorate_header(h) for h in ex.headers(50)])
+        if name == "addons" and not arg:
+            return render_addons(self)
+        full = "/" + "/".join(parts)
+        if full in self.addon_pages:
+            aname, handler, refresh = self.addon_pages[full]
+            try:
+                res = handler(q)
+            except (RpcError, BadRequest, NotFound):
+                raise
+            except Exception as e:
+                raise RpcError("add-on %s failed: %s: %s" % (aname, type(e).__name__, e))
+            if isinstance(res, str) and res.lstrip().lower().startswith("<!doctype"):
+                return res
+            return page(aname, res, full, refresh=refresh)
         if name == "blocks":
             before = qparam(q, "before")
             return render_blocks(ex.blocks(clamp(qparam(q, "limit"), 30, 1, 100, "limit"),
@@ -1357,6 +1415,125 @@ class App:
             r = ex.search(qparam(q, "q", ""))
             return ("redirect", r["url"])
         raise NotFound("no such page")
+
+
+# --------------------------------------------------------------------------
+# ADD-ONS (outer layer): *.py files in addons/ next to this script, loaded at
+# startup. Each defines register(app). A failing add-on is logged and listed on
+# /addons; the explorer keeps running. See README.md "Add-ons".
+# --------------------------------------------------------------------------
+ADDON_NAV = []          # [(href, label)] appended to the sub nav by page()
+ADDON_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+RESERVED_PATHS = {"/", "/blocks", "/block", "/tx", "/address", "/cargo", "/peers", "/mempool",
+                  "/richlist", "/search", "/addons", "/llms.txt", "/api", "/assets"}
+
+
+class AddonAPI:
+    """The object passed to an add-on's register(app). Everything an add-on may use:
+
+      app.name                     the add-on's name (its file name without .py)
+      app.explorer                 the Explorer data layer (status(), blocks(), block(), tx(), ...)
+      app.index                    the SQLite Index, or None when --no-index
+      app.options                  dict of explorer options meant for add-ons, e.g. {"watch": address or None}
+      app.rpc(method, **params)    read-only node RPC, same allowlist as the explorer
+      app.add_page(path, handler, nav_label=None, refresh=None)
+                                   HTML page at `path` (e.g. "/dashboard"). handler(query) returns the
+                                   page body (HTML string); it is wrapped in the explorer's layout.
+                                   Or return a full document starting with "<!doctype".
+      app.add_api(path, handler, description="")
+                                   JSON endpoint at /api/addon/<name><path>; path "" is the add-on root.
+                                   handler(query, parts) returns a JSON-serialisable object; parts is always empty
+                                   (endpoints match their registered path exactly).
+      app.page(title, body, active="/", refresh=None, heading=None)   the explorer's page layout
+      app.esc, app.q512, app.ago, app.utc, app.short                  formatting helpers
+    """
+
+    def __init__(self, owner, name):
+        self._owner = owner
+        self.name = name
+        self.explorer = owner.ex
+        self.index = owner.ex.index
+        self.options = owner.addon_options
+        self.esc, self.q512, self.ago, self.utc, self.short = esc, q512, ago, utc, short
+        self.page = page
+        self._pages, self._apis, self._nav = [], [], []
+
+    def rpc(self, method, **params):
+        return rpc(self.explorer.port, method, **params)
+
+    def add_page(self, path, handler, nav_label=None, refresh=None):
+        path = "/" + path.strip("/")
+        if path in RESERVED_PATHS or path.startswith("/api") or path.startswith("/assets"):
+            raise ValueError("page path %s is reserved" % path)
+        if not re.fullmatch(r"/[A-Za-z0-9_/-]{1,80}", path):
+            raise ValueError("bad page path %r" % path)
+        if path in self._owner.addon_pages or any(p[0] == path for p in self._pages):
+            raise ValueError("page path %s is already used" % path)
+        self._pages.append((path, handler, refresh))
+        if nav_label:
+            self._nav.append((path, str(nav_label)[:30]))
+
+    def add_api(self, path, handler, description=""):
+        path = "/" + path.strip("/") if path.strip("/") else ""
+        if path and not re.fullmatch(r"/[A-Za-z0-9_/-]{1,80}", path):
+            raise ValueError("bad API path %r" % path)
+        if any(p[0] == path for p in self._apis):
+            raise ValueError("API path %s is already used by this add-on" % (path or "/"))
+        self._apis.append((path, handler, str(description)[:200]))
+
+
+def load_addons(app, directory):
+    """Load every addons/*.py (not starting with "_"), sorted by name. Never raises."""
+    app.addons_dir = directory
+    if not os.path.isdir(directory):
+        return
+    for fn in sorted(os.listdir(directory)):
+        if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        name = fn[:-3].lower()
+        entry = {"name": name, "file": fn, "status": "loaded", "error": None, "pages": [], "apis": []}
+        app.addon_status.append(entry)
+        try:
+            if not ADDON_NAME.match(name):
+                raise ValueError("file name must be letters, digits, - or _")
+            if any(e is not entry and e["name"] == name and e["status"] == "loaded" for e in app.addon_status):
+                raise ValueError("duplicate add-on name")
+            spec = importlib.util.spec_from_file_location("q512_addon_" + re.sub(r"\W", "_", name),
+                                                          os.path.join(directory, fn))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            if not callable(getattr(mod, "register", None)):
+                raise ValueError("no register(app) function")
+            api = AddonAPI(app, name)
+            mod.register(api)
+            for path, handler, refresh in api._pages:
+                app.addon_pages[path] = (name, handler, refresh)
+                entry["pages"].append(path)
+            for path, handler, desc in api._apis:
+                app.addon_apis[(name, path)] = (handler, desc)
+                entry["apis"].append({"path": "/api/addon/" + name + path, "description": desc})
+            ADDON_NAV.extend(api._nav)
+        except BaseException as e:          # a broken add-on must not stop the explorer
+            if isinstance(e, (KeyboardInterrupt, GeneratorExit)):
+                raise
+            entry["status"] = "failed"
+            entry["error"] = "%s: %s" % (type(e).__name__, e)
+            sys.stderr.write("add-on %s failed: %s\n" % (fn, entry["error"]))
+    if app.addon_status and app.html_enabled:
+        ADDON_NAV.append(("/addons", "Add-ons"))
+
+
+def render_addons(app):
+    rows = []
+    for e in app.addon_status:
+        rows.append([esc(e["file"]), esc(e["status"]),
+                     esc(", ".join(e["pages"] + [a["path"] for a in e["apis"]]) or "-"),
+                     esc(e["error"] or "")])
+    body = ('<h1>Add-ons</h1><p class="note">Loaded from <span class="mono">%s</span> at startup. '
+            'Drop a .py file with <span class="mono">register(app)</span> there and restart.</p>%s'
+            % (esc(app.addons_dir or "(disabled)"),
+               table(["File", "Status", "Routes", "Error"], rows) if rows else '<p class="muted">No add-ons found.</p>'))
+    return page("Add-ons", body, "/addons")
 
 
 def _load_logo():
@@ -1426,7 +1603,7 @@ def make_handler(app):
                 if path == "/assets/logo-96.png":
                     return self._send(200, LOGO_PNG, "image/png")
                 if path in ("/llms.txt", "/api/help"):
-                    return self._send(200, LLMS_TXT.format(port=app.port, maxlimit=MAX_LIMIT), "text/plain; charset=utf-8")
+                    return self._send(200, app.llms(), "text/plain; charset=utf-8")
                 if api:
                     return self._json(app.api(path, q))
                 if not app.html_enabled:
@@ -1462,6 +1639,11 @@ def main(argv=None):
     p.add_argument("--api-only", action="store_true", help="layer 2 off: JSON API only, no HTML pages")
     p.add_argument("--allow-origin", metavar="ORIGIN", help="let one local web page (CORS) read /api/, e.g. "
                    "http://127.0.0.1:51280 for HTML tools served by QBot; loopback origins only, off by default")
+    p.add_argument("--addons-dir", default=None, metavar="DIR",
+                   help="folder of add-on .py files (default: addons/ next to explorer.py)")
+    p.add_argument("--no-addons", action="store_true", help="do not load add-ons")
+    p.add_argument("--watch", default=os.environ.get("Q512_WATCH"), metavar="ADDRESS",
+                   help="address the dashboard add-on watches (or env Q512_WATCH)")
     p.add_argument("--mask-peer-ips", action="store_true", help="hide the last part of peer addresses (screenshots)")
     a = p.parse_args(argv)
     if a.allow_origin and not re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):\d{2,5}", a.allow_origin):
@@ -1472,6 +1654,11 @@ def main(argv=None):
         indexer = Indexer(index, a.rpc_port)
     ex = Explorer(a.rpc_port, index, indexer, a.mask_peer_ips)
     app = App(ex, a.web_port, not a.api_only, a.allow_origin)
+    if a.watch and not _is_address(a.watch):
+        p.error("--watch must be a q51... address")
+    app.addon_options = {"watch": a.watch}
+    if not a.no_addons:
+        load_addons(app, a.addons_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "addons"))
     server_cls = http.server.ThreadingHTTPServer
     if ":" in a.bind:
         class server_cls(http.server.ThreadingHTTPServer):

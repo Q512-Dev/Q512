@@ -12,6 +12,8 @@ import socketserver
 import tempfile
 import time
 import threading
+import http.server
+import urllib.error
 import unittest
 
 import explorer as E
@@ -392,6 +394,186 @@ class ApiTests(unittest.TestCase):
                 pass
         self.assertTrue(set(self.node.calls) <= set(E.ALLOWED_RPC), set(self.node.calls) - set(E.ALLOWED_RPC))
 
+
+
+
+# ---- add-ons ----------------------------------------------------------------
+import contextlib
+import io
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+class AddonTests(unittest.TestCase):
+    def setUp(self):
+        self.node = FakeNode()
+        self.node.set_chain(build_chain("a", 4))
+        self.idx = E.Index(os.path.join(tempfile.mkdtemp(), "t.sqlite3"))
+        ix = E.Indexer(self.idx, self.node.port)
+        ix.sync_once()
+        self.ex = E.Explorer(self.node.port, self.idx, ix)
+        self.dir = tempfile.mkdtemp()
+        self.servers = []
+
+    def tearDown(self):
+        for s, t in self.servers:
+            s.shutdown()
+            s.server_close()
+        E.ADDON_NAV.clear()
+
+    def write(self, name, text):
+        with open(os.path.join(self.dir, name), "w") as f:
+            f.write(text)
+
+    def serve(self, addons=True, html=True, options=None, directory=None):
+        E.ADDON_NAV.clear()
+        app = E.App(self.ex, 0, html)
+        app.addon_options = options or {}
+        if addons:
+            with contextlib.redirect_stderr(io.StringIO()):
+                E.load_addons(app, directory or self.dir)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), E.make_handler(app))
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        self.servers.append((srv, t))
+        return app, "http://127.0.0.1:%d" % srv.server_address[1]
+
+    def get(self, url, host=None):
+        req = urllib.request.Request(url, headers={"Host": host} if host else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read().decode(), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode(), dict(e.headers)
+
+    GOOD = '''
+def register(app):
+    def body(q):
+        return "<h1>Hello %s</h1><p>%s</p>" % (app.esc("<b>"), app.explorer.status()["height"])
+    app.add_page("/hello", body, nav_label="Hello")
+    app.add_api("", lambda q, parts: {"addon": app.name, "rpc_height": app.rpc("getblockchaininfo")["height"]}, "hello json")
+    app.add_api("/echo", lambda q, parts: {"parts": parts, "q": q.get("x", [None])[0]}, "echo")
+'''
+
+    def test_loading_pages_api_nav_and_llms(self):
+        self.write("hello.py", self.GOOD)
+        self.write("_skipped.py", "raise RuntimeError('must not be loaded')")
+        self.write("notes.txt", "ignored")
+        app, base = self.serve()
+        self.assertEqual([(e["file"], e["status"]) for e in app.addon_status], [("hello.py", "loaded")])
+        code, body, hdr = self.get(base + "/hello")
+        self.assertEqual(code, 200)
+        self.assertIn("Hello &lt;b&gt;", body)             # escaped by the add-on
+        self.assertIn('>Hello</a>', body)  # nav link
+        self.assertIn("default-src 'none'", hdr.get("Content-Security-Policy", ""))
+        self.assertNotIn("<script", body.lower())
+        code, body, _ = self.get(base + "/api/addon/hello")
+        self.assertEqual((code, json.loads(body)["rpc_height"]), (200, 3))
+        code, body, _ = self.get(base + "/api/addon/hello/echo?x=1")
+        self.assertEqual(json.loads(body), {"parts": [], "q": "1"})
+        code, body, _ = self.get(base + "/api/addons")
+        self.assertEqual(json.loads(body)["addons"][0]["status"], "loaded")
+        code, body, _ = self.get(base + "/addons")
+        self.assertEqual(code, 200)
+        self.assertIn("hello.py", body)
+        code, body, _ = self.get(base + "/llms.txt")
+        self.assertIn("/api/addon/hello", body)
+        self.assertIn("hello json", body)
+        self.assertEqual(self.get(base + "/hello", host="evil.example")[0], 403)
+        self.assertEqual(self.get(base + "/api/addon/hello/nope")[0], 404)
+
+    def test_failure_isolation(self):
+        self.write("a_broken.py", "def register(app):\n    raise RuntimeError('boom')\n")
+        self.write("b_syntax.py", "def register(app:\n")
+        self.write("c_noregister.py", "x = 1\n")
+        self.write("d_exit.py", "import sys\nsys.exit(3)\n")
+        self.write("e_reserved.py", "def register(app):\n    app.add_page('/blocks', lambda q: 'x')\n")
+        self.write("f_rpc.py", "def register(app):\n    app.add_api('', lambda q, p: app.rpc('sendrawtransaction', hex='00'))\n")
+        self.write("z_good.py", self.GOOD)
+        app, base = self.serve()
+        st = {e["file"]: e for e in app.addon_status}
+        for f in ("a_broken.py", "b_syntax.py", "c_noregister.py", "d_exit.py", "e_reserved.py"):
+            self.assertEqual(st[f]["status"], "failed", f)
+        self.assertIn("boom", st["a_broken.py"]["error"])
+        self.assertEqual(st["z_good.py"]["status"], "loaded")
+        self.assertEqual(self.get(base + "/hello")[0], 200)          # explorer still serves
+        self.assertEqual(self.get(base + "/")[0], 200)
+        self.assertEqual(self.get(base + "/blocks")[0], 200)         # reserved route untouched
+        code, body, _ = self.get(base + "/addons")
+        self.assertIn("failed", body)
+        self.assertIn("boom", body)
+        code, body, _ = self.get(base + "/api/addon/f_rpc")          # allowlist still enforced for add-ons
+        self.assertEqual(code, 502)
+        self.assertIn("allowlist", body)
+        code, body, _ = self.get(base + "/llms.txt")
+        self.assertIn("a_broken: failed to load", body)
+
+    def test_runtime_error_in_handler_is_contained(self):
+        self.write("bad.py", "def register(app):\n    app.add_page('/bad', lambda q: 1 / 0)\n"
+                             "    app.add_api('', lambda q, p: 1 / 0)\n")
+        app, base = self.serve()
+        self.assertEqual(self.get(base + "/bad")[0], 502)
+        self.assertEqual(self.get(base + "/api/addon/bad")[0], 502)
+        self.assertEqual(self.get(base + "/")[0], 200)
+
+    def test_no_addons(self):
+        self.write("hello.py", self.GOOD)
+        app, base = self.serve(addons=False)
+        self.assertEqual(app.addon_status, [])
+        self.assertEqual(self.get(base + "/hello")[0], 404)
+        self.assertEqual(self.get(base + "/api/addon/hello")[0], 404)
+        code, body, _ = self.get(base + "/")
+        self.assertNotIn("/hello", body)
+        code, body, _ = self.get(base + "/llms.txt")
+        self.assertNotIn("## Add-ons", body)
+
+    def test_api_only_mode(self):
+        self.write("hello.py", self.GOOD)
+        app, base = self.serve(html=False)
+        self.assertEqual(self.get(base + "/api/addon/hello")[0], 200)
+        self.assertEqual(self.get(base + "/hello")[0], 404)
+        self.assertEqual(self.get(base + "/addons")[0], 404)
+        self.assertNotIn(("/addons", "Add-ons"), E.ADDON_NAV)
+
+    def test_missing_addons_dir_is_fine(self):
+        app, base = self.serve(directory=os.path.join(self.dir, "does-not-exist"))
+        self.assertEqual(app.addon_status, [])
+        self.assertEqual(self.get(base + "/")[0], 200)
+
+    def test_dashboard_route(self):
+        app, base = self.serve(directory=os.path.join(HERE, "addons"), options={"watch": A2})
+        st = {e["file"]: e["status"] for e in app.addon_status}
+        self.assertEqual(st.get("dashboard.py"), "loaded")
+        code, body, _ = self.get(base + "/dashboard")
+        self.assertEqual(code, 200)
+        self.assertIn('http-equiv="refresh" content="30"', body)
+        for label in ("Height", "Est. network hashrate", "Avg block time", "Difficulty (vs genesis)",
+                      "Peers", "Mempool", "Last 10 blocks", "Watched address"):
+            self.assertIn(label, body)
+        self.assertIn(">Dashboard</a>", body)
+        self.assertNotIn("<script", body.lower())
+        code, body, _ = self.get(base + "/api/addon/dashboard")
+        d = json.loads(body)
+        s = self.ex.status()
+        self.assertEqual(d["height"], s["height"])
+        self.assertEqual(d["network_hashrate_hps"], s["network_hashrate_hps"])
+        self.assertEqual(d["avg_block_time_s"], s["avg_block_time_s"])
+        self.assertEqual(d["difficulty_vs_genesis"], s["difficulty_vs_genesis"])
+        self.assertEqual(d["watch"]["address"], A2)
+        self.assertEqual(d["watch"]["balance"], 1_000_000_000)
+        self.assertLessEqual(len(d["last_blocks"]), 10)
+
+    def test_dashboard_without_index(self):
+        saved = self.ex.index
+        self.ex.index = None
+        try:
+            app, base = self.serve(directory=os.path.join(HERE, "addons"), options={"watch": A2})
+            d = json.loads(self.get(base + "/api/addon/dashboard")[1])
+            self.assertIn("index is off", d["watch"]["note"])
+            self.assertEqual(self.get(base + "/dashboard")[0], 200)
+        finally:
+            self.ex.index = saved
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
