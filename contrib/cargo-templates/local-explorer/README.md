@@ -194,6 +194,29 @@ still building" before it trusts a number.
   `--mask-peer-ips` before sharing a screenshot.
 - Single-process `ThreadingHTTPServer`: fine for you and your bots, not for the public internet.
 
+## Banner
+
+Every HTML page that uses the explorer's layout, add-on pages included, shows one slim banner line
+under the search box. It rotates through a list, changing once a minute. There is no JavaScript.
+
+- **Default:** if there is no `banners.json` next to `explorer.py`, a built-in list of 8 links is
+  shown (the AI installer, the local explorer, q512.dev, @Q512coin on X, the GitHub repo and the
+  announcement thread).
+- **Replace it:** create `banners.json` next to `explorer.py`, or pass `--banners FILE` (or set
+  `Q512_BANNERS=FILE`). The file is a JSON list of `{"text": "...", "url": "https://..."}`:
+
+```json
+[
+  {"text": "My project page.", "url": "https://example.com/"},
+  {"text": "My node's status.", "url": "https://example.com/status"}
+]
+```
+
+  The text is HTML-escaped, and entries whose URL does not start with `https://` are skipped. Changes
+  to the file show up on the next page load; no restart is needed.
+- **Remove it:** start with `--no-banner` (or `Q512_NO_BANNER=1`), or put an empty list (`[]`) in
+  `banners.json`. A `--banners` file that does not exist also shows nothing.
+
 ## Add-ons
 
 Add-ons are single `.py` files in `addons/` next to `explorer.py` (override with `--addons-dir DIR`,

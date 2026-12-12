@@ -931,6 +931,8 @@ header .wrap{display:flex;align-items:center;gap:1rem;padding:.65rem 0;flex-wrap
 .brand img{width:2.3rem;height:2.3rem;border-radius:50%;box-shadow:0 0 0 1px var(--line),0 0 16px rgba(201,164,74,.25)}
 .brand small{font-family:var(--sans);font-weight:400;color:var(--muted);font-size:.78rem;letter-spacing:0;margin-left:.1rem}
 nav.top{margin-left:auto;display:flex;gap:1rem;font-size:.92rem;flex-wrap:wrap}nav.top a{color:var(--muted);text-decoration:none}nav.top a:hover,nav.top a[aria-current="page"]{color:var(--gold-bright)}
+.rotbanner{margin:.55rem 0 0;padding:.3rem .75rem;border:1px solid var(--line);border-radius:6px;background:var(--bg-raised);font-size:.86rem;text-align:center}
+.rotbanner a{color:var(--gold-bright);text-decoration:none}.rotbanner a:hover{text-decoration:underline}
 nav.sub{display:flex;gap:1rem;flex-wrap:wrap;font-size:.88rem;margin:.9rem 0 0}nav.sub a{color:var(--muted);text-decoration:none}nav.sub a:hover,nav.sub a[aria-current="page"]{color:var(--gold-bright)}
 form.search{display:flex;gap:.5rem;margin:1.4rem 0 0}
 form.search input{flex:1;min-width:0;background:var(--bg-inset);border:1px solid var(--line);color:var(--text);padding:.6rem .8rem;border-radius:6px;font:inherit;font-family:var(--mono);font-size:.92rem}
@@ -1006,6 +1008,77 @@ def cargo_badge(c):
     return '<span class="cargo">cargo %d B</span>' % c.get("ciphertext_bytes", 0)
 
 
+# --------------------------------------------------------------------------
+# Rotating banner slot. A slim line under the search box on every page that uses
+# page(). The list comes from banners.json next to this file (or --banners FILE):
+# a JSON list of {"text": ..., "url": ...}. Without that file the built-in list
+# below is used. Turn it off with --no-banner or Q512_NO_BANNER=1; an empty list
+# ([]) in the file also shows nothing. Only https:// links are shown.
+
+DEFAULT_BANNERS = [
+    {"text": "Seed volunteers wanted: run a node with port 51212 open.",
+     "url": "https://github.com/Q512-Dev/Q512/blob/main/AI-SETUP.md"},
+    {"text": "Give this to your AI: one prompt sets up a node, seed or miner.",
+     "url": "https://github.com/Q512-Dev/Q512/blob/main/AI-SETUP.md"},
+    {"text": "Run your own explorer, with one-file add-ons.",
+     "url": "https://github.com/Q512-Dev/Q512/tree/main/contrib/cargo-templates/local-explorer"},
+    {"text": "Seed me, Seymour.",
+     "url": "https://x.com/Q512coin/status/2131611672028815602"},
+    {"text": "Questions? The announcement thread.",
+     "url": "https://bitcointalk.org/index.php?topic=5601806.0"},
+    {"text": "q512.dev: downloads, specs and the whitepaper.",
+     "url": "https://q512.dev"},
+    {"text": "Follow @Q512coin on X.",
+     "url": "https://x.com/Q512coin"},
+    {"text": "Source on GitHub: node, wallet, QBot, QuantumX.",
+     "url": "https://github.com/Q512-Dev/Q512"},
+]
+BANNER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banners.json")
+BANNER_SETTINGS = {"enabled": True, "file": None}   # file None = banners.json next to explorer.py
+
+
+def clean_banners(data):
+    """Keep only {"text", "url"} entries with non-empty text and an https:// URL."""
+    out = []
+    if not isinstance(data, list):
+        return out
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        text, url = item.get("text"), item.get("url")
+        if not isinstance(text, str) or not isinstance(url, str):
+            continue
+        text, url = text.strip(), url.strip()
+        if not text or not url.lower().startswith("https://"):
+            continue
+        if any(c.isspace() or ord(c) < 0x20 or c in '"\'<>' for c in url):
+            continue
+        out.append((text, url))
+    return out
+
+
+def load_banners(path=None, explicit=False):
+    """Banners from the JSON file; the built-in list only if the default file does not exist."""
+    path = path or BANNER_FILE
+    try:
+        with open(path, encoding="utf-8") as f:
+            return clean_banners(json.load(f))
+    except FileNotFoundError:
+        return [] if explicit else clean_banners(DEFAULT_BANNERS)
+    except (OSError, ValueError):
+        return []
+
+
+def rotbanner_html(now=None):
+    if not BANNER_SETTINGS["enabled"]:
+        return ""
+    items = load_banners(BANNER_SETTINGS["file"], explicit=BANNER_SETTINGS["file"] is not None)
+    if not items:
+        return ""
+    text, url = items[int((time.time() if now is None else now) // 60) % len(items)]
+    return '<p class="rotbanner"><a href="%s" rel="noopener noreferrer">%s</a></p>' % (esc(url), esc(text))
+
+
 def page(title, body, active="/", refresh=None, banner=None, heading=None):
     top = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t)) for u, t in TOP_NAV)
     sub = "".join('<a href="%s"%s>%s</a>' % (u, ' aria-current="page"' if u == active else "", esc(t))
@@ -1024,10 +1097,11 @@ def page(title, body, active="/", refresh=None, banner=None, heading=None):
             "<form class=\"search\" action=\"/search\" method=\"get\" autocomplete=\"off\">"
             "<input name=\"q\" type=\"text\" placeholder=\"Search by height, block hash, transaction hash or address\" "
             "aria-label=\"Search\"><button type=\"submit\">Search</button></form>"
+            "%s"
             "<nav class=\"sub\">%s</nav>%s%s%s</main>"
             "<div class=\"wrap\"><footer>Q512 local block explorer. Data comes only from the q512d on this computer; "
             "nothing here can spend, sign or mine, and cargo is shown by size only.</footer></div>"
-            "</body></html>") % (meta, esc(title), CSS, top, sub, ban, head, body)
+            "</body></html>") % (meta, esc(title), CSS, top, rotbanner_html(), sub, ban, head, body)
 
 
 def status_banner(st):
@@ -1646,8 +1720,15 @@ def main(argv=None):
     p.add_argument("--no-addons", action="store_true", help="do not load add-ons")
     p.add_argument("--watch", default=os.environ.get("Q512_WATCH"), metavar="ADDRESS",
                    help="address the dashboard add-on watches (or env Q512_WATCH)")
+    p.add_argument("--banners", default=os.environ.get("Q512_BANNERS"), metavar="FILE",
+                   help="banner list JSON (default: banners.json next to explorer.py, or env Q512_BANNERS; "
+                   "without that file the built-in list is shown)")
+    p.add_argument("--no-banner", action="store_true", help="hide the banner slot (or env Q512_NO_BANNER=1)")
     p.add_argument("--mask-peer-ips", action="store_true", help="hide the last part of peer addresses (screenshots)")
     a = p.parse_args(argv)
+    BANNER_SETTINGS["file"] = a.banners
+    BANNER_SETTINGS["enabled"] = not (a.no_banner or os.environ.get("Q512_NO_BANNER", "").strip().lower()
+                                      in ("1", "true", "yes", "on"))
     if a.allow_origin and not re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):\d{2,5}", a.allow_origin):
         p.error("--allow-origin must be a loopback origin such as http://127.0.0.1:51280")
     index = indexer = None

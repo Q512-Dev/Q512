@@ -8,6 +8,7 @@ are all exercised without touching a real node.
 import json
 import sqlite3
 import os
+import sys
 import socketserver
 import tempfile
 import time
@@ -574,6 +575,126 @@ def register(app):
             self.assertEqual(self.get(base + "/dashboard")[0], 200)
         finally:
             self.ex.index = saved
+
+class BannerTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(E.BANNER_SETTINGS)
+        self.saved_file = E.BANNER_FILE
+        self.dir = tempfile.mkdtemp()
+        E.BANNER_SETTINGS.update(enabled=True, file=None)
+        E.BANNER_FILE = os.path.join(self.dir, "banners.json")   # does not exist: built-in list
+
+    def tearDown(self):
+        E.BANNER_SETTINGS.clear()
+        E.BANNER_SETTINGS.update(self.saved)
+        E.BANNER_FILE = self.saved_file
+
+    def write(self, data, name="banners.json"):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+        return path
+
+    def test_builtin_list_when_no_file(self):
+        items = E.load_banners()
+        self.assertEqual(len(items), 8)
+        self.assertEqual(items[4][0], "Questions? The announcement thread.")
+        self.assertIn(("Follow @Q512coin on X.", "https://x.com/Q512coin"), items)
+        self.assertTrue(all(u.startswith("https://") for _, u in items))
+        self.assertIn('class="rotbanner"', E.page("t", "<p>x</p>"))
+
+    def test_rotation_by_time(self):
+        seen = [E.rotbanner_html(60 * m) for m in range(9)]
+        texts = [E.load_banners()[m % 8][0] for m in range(9)]
+        for html_out, text in zip(seen, texts):
+            self.assertIn(">" + text + "</a>", html_out)
+        self.assertEqual(seen[0], seen[8])
+        self.assertEqual(len(set(seen)), 8)
+
+    def test_custom_file_replaces_and_is_escaped(self):
+        self.write([{"text": "<b>Mine</b> & yours", "url": "https://example.com/?a=1&b=2"},
+                    {"text": "plain", "url": "http://example.com/"},
+                    {"text": "js", "url": "javascript:alert(1)"},
+                    {"text": "quote", "url": 'https://example.com/"onmouseover="x'}])
+        self.assertEqual(E.load_banners(), [("<b>Mine</b> & yours", "https://example.com/?a=1&b=2")])
+        out = E.rotbanner_html(0)
+        self.assertIn("&lt;b&gt;Mine&lt;/b&gt; &amp; yours", out)
+        self.assertIn('href="https://example.com/?a=1&amp;b=2"', out)
+        self.assertNotIn("<b>", out)
+        other = self.write([{"text": "Other file", "url": "https://example.org/"}], "other.json")
+        E.BANNER_SETTINGS["file"] = other
+        self.assertIn("Other file", E.rotbanner_html(0))
+
+    def test_empty_invalid_or_disabled_shows_nothing(self):
+        self.write([])
+        self.assertEqual(E.rotbanner_html(0), "")
+        self.assertNotIn('class="rotbanner"', E.page("t", "<p>x</p>"))
+        self.write("{not json")
+        self.assertEqual(E.rotbanner_html(0), "")
+        os.remove(E.BANNER_FILE)
+        E.BANNER_SETTINGS["file"] = os.path.join(self.dir, "missing.json")   # explicit path missing
+        self.assertEqual(E.rotbanner_html(0), "")
+        E.BANNER_SETTINGS.update(file=None, enabled=False)
+        self.assertEqual(E.rotbanner_html(0), "")
+
+    def test_flags_and_env(self):
+        import subprocess
+        env = dict(os.environ)
+        env.pop("Q512_NO_BANNER", None)
+        env.pop("Q512_BANNERS", None)
+        out = subprocess.run([sys.executable, os.path.join(HERE, "explorer.py"), "--help"],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("--no-banner", out.stdout)
+        self.assertIn("--banners", out.stdout)
+        with open(os.path.join(HERE, "explorer.py")) as f:
+            src = f.read()
+        self.assertIn('BANNER_SETTINGS["file"] = a.banners', src)
+        self.assertIn('os.environ.get("Q512_NO_BANNER"', src)
+
+
+class BannerServerTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = dict(E.BANNER_SETTINGS)
+        self.node = FakeNode()
+        self.node.set_chain(build_chain("a", 3))
+        self.ex = E.Explorer(self.node.port, None, None)
+        E.ADDON_NAV.clear()
+        self.app = E.App(self.ex, 0, True)
+        self.app.addon_options = {}
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "hello.py"), "w") as f:
+            f.write("def register(app):\n    app.add_page('/hello', lambda q: '<h1>Hi</h1>')\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            E.load_addons(self.app, d)
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), E.make_handler(self.app))
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.base = "http://127.0.0.1:%d" % self.srv.server_address[1]
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.node.srv.shutdown()
+        self.node.srv.server_close()
+        E.ADDON_NAV.clear()
+        E.BANNER_SETTINGS.clear()
+        E.BANNER_SETTINGS.update(self.saved)
+
+    def get(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=10) as r:
+            return r.read().decode(), dict(r.headers)
+
+    def test_banner_on_pages_and_addons_under_csp(self):
+        E.BANNER_SETTINGS.update(enabled=True, file=None)
+        for path in ("/", "/blocks", "/peers", "/hello"):
+            body, hdr = self.get(path)
+            self.assertIn('class="rotbanner"', body, path)
+            self.assertLess(body.index('class="search"'), body.index('class="rotbanner"'), path)
+            self.assertNotIn("<script", body.lower(), path)
+            self.assertIn("default-src 'none'", hdr.get("Content-Security-Policy", ""))
+        E.BANNER_SETTINGS["enabled"] = False
+        self.assertNotIn('class="rotbanner"', self.get("/")[0])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
