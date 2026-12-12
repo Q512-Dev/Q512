@@ -240,3 +240,29 @@ Starter dashboard: `addons/dashboard.py` adds `/dashboard` (refreshes every 30 s
 Watch one address on the dashboard with `--watch q5EXAMPLE...` or `Q512_WATCH=q5EXAMPLE...`. Its
 balance comes from the index; with `--no-index` the node's `getaddressbalance` is used and the page
 says the index is off.
+
+### Your first add-on, built with AI
+
+Running the v1.0.4 wallet (or `q512d`), the explorer, and QBot or any AI assistant?
+Congratulations, you're a builder. Paste this prompt into your AI, change the last line to
+what you want, and save the file it gives you into `addons/`:
+
+    You are writing one add-on file for the Q512 local explorer. Read the "Add-ons" section
+    of this README first:
+    https://raw.githubusercontent.com/Q512-Dev/Q512/main/contrib/cargo-templates/local-explorer/README.md
+    and use addons/dashboard.py from the same folder as a working example.
+    Rules:
+    - One Python 3 file, standard library only. It defines register(app).
+    - Pages are built in Python and returned as HTML strings. No JavaScript, no external
+      CSS, fonts or images: the explorer's security policy blocks them.
+    - Escape every value from the chain with app.esc() before putting it in HTML.
+    - Read data only through app.explorer, app.index or app.rpc(). Never ask for, read or
+      store wallet keys, passwords, seed phrases or cargo plaintext. Never send data off
+      this computer.
+    - Add a JSON endpoint with app.add_api() for every page, so bots can use it too.
+    - Keep it under 150 lines and explain at the top what it does.
+    Build me: a page that shows the last 50 blocks as a simple bar chart of block times.
+
+Restart the explorer and your page shows up in the nav. If it breaks, the explorer keeps
+running and `/addons` shows the error: paste that back to your AI and ask it to fix it.
+Built something good? Show it in the forum thread; the best add-ons get featured here.
