@@ -5,6 +5,9 @@ library only. It serves HTML pages and a JSON API on `127.0.0.1:51290` and talks
 the node only through a fixed allowlist of read-only RPC calls. It cannot spend, sign,
 mine or decrypt cargo. The audience is people with skills, and bots.
 
+Starting from scratch? [AI-SETUP.md](../../../AI-SETUP.md) is a prompt to give your AI
+that installs the node (or a seed, or a miner) plus this explorer and QBot.
+
     python3 explorer.py                       # http://127.0.0.1:51290/  (node RPC 51213)
     python3 explorer.py --rpc-port 51213 --web-port 51290 --index ./q512-explorer.sqlite3
     python3 explorer.py --no-index            # layer 3 off

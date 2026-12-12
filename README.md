@@ -11,6 +11,9 @@ carry up to **512 bytes of encrypted cargo** in any format.
   permanent 1 Q512 tail. No premine.
 - **Ticker:** Q512. Addresses are Bech32 with the `q5` prefix.
 
+Let your AI install it: paste the prompt in [AI-SETUP.md](AI-SETUP.md) into your AI assistant
+to set up a node, a seed volunteer or a miner, with QBot and the local explorer as extras.
+
 > Status: **mainnet launch, release v1.0.4.** Fair launch: no premine, no
 > developer reward, no warm-up (block 1 pays the full 25 Q512). Testnet and
 > regtest keep development genesis blocks.
