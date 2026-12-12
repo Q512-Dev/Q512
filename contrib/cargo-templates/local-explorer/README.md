@@ -19,6 +19,32 @@ loopback names), refuses requests whose `Host` is not `127.0.0.1`, `localhost` o
 and sends `Content-Security-Policy: default-src 'none'`: the pages have no scripts. To
 use it from another machine, use an SSH tunnel; do not expose it.
 
+## Windows quick start
+
+Tested on Windows with PowerShell 5.1 and the Q512 wallet running (it is the node).
+Windows uses `py` instead of `python3`, and `curl.exe` instead of `curl`.
+
+1. Install Python once, if `py --version` doesn't print a version:
+
+       winget install -e --id Python.Python.3.12
+
+   Then close PowerShell and open a new window. If `python` still opens the Microsoft
+   Store, use `py`; it skips that shortcut.
+
+2. Download the explorer and the starter dashboard:
+
+       mkdir $HOME\q512-explorer\addons -Force; cd $HOME\q512-explorer
+       curl.exe -LO https://raw.githubusercontent.com/Q512-Dev/Q512/main/contrib/cargo-templates/local-explorer/explorer.py
+       curl.exe -LO https://raw.githubusercontent.com/Q512-Dev/Q512/main/contrib/cargo-templates/local-explorer/logo-96.png
+       curl.exe -Lo addons\dashboard.py https://raw.githubusercontent.com/Q512-Dev/Q512/main/contrib/cargo-templates/local-explorer/addons/dashboard.py
+
+3. Run it and leave the window open:
+
+       py explorer.py
+
+4. Open http://127.0.0.1:51290/dashboard in your browser. It works while the wallet is
+   still syncing and catches up with it.
+
 ## Layers
 
 Built from the inside out. Each layer works without the ones around it.
