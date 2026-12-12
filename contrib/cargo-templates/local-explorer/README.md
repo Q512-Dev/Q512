@@ -266,3 +266,5 @@ what you want, and save the file it gives you into `addons/`:
 Restart the explorer and your page shows up in the nav. If it breaks, the explorer keeps
 running and `/addons` shows the error: paste that back to your AI and ask it to fix it.
 Built something good? Show it in the forum thread; the best add-ons get featured here.
+
+That was beginner mode. Expert mode is still in the box. 512 bytes, sealed, and only the right key opens it.
