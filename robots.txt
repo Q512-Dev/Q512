@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://q512.dev/sitemap.xml

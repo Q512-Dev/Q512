@@ -1,0 +1,27 @@
+# Q512
+
+> Q512 is a post-quantum, CPU-mined cryptocurrency. Signatures use ML-DSA-87 and every
+> transaction can carry 512 bytes of encrypted "cargo" sealed with ML-KEM-1024, readable
+> only by the recipient. No premine, no ICO, no developer fee. 120-second blocks, 2 MiB
+> blocks, P2P port 51212, RPC on 127.0.0.1:51213 only.
+
+## Set up with an AI assistant
+- [AI-SETUP.md](https://github.com/Q512-Dev/Q512/blob/main/AI-SETUP.md): one prompt a user gives their AI. It asks the OS and role (node, seed volunteer, or miner), installs from the official GitHub releases, verifies SHA-256 checksums and keeps RPC local. Never handle wallet files, passwords or keys for the user.
+
+## Software
+- [Q512 node, wallet and solo miner](https://github.com/Q512-Dev/Q512/releases/latest): Windows x64 and Linux x86_64
+- [QBot](https://github.com/Q512-Dev/qbot): local, read-only AI helper for a Q512 node
+- [QuantumX](https://github.com/Q512-Dev/quantumx): Q512-only CPU pool miner
+- [Local explorer and add-ons](https://github.com/Q512-Dev/Q512/tree/main/contrib/cargo-templates/local-explorer): one Python file, read-only, with one-file add-ons and its own /llms.txt
+
+## Docs
+- [Whitepaper (PDF)](https://q512.dev/whitepaper.pdf)
+- [Source and docs](https://github.com/Q512-Dev/Q512)
+- [Seed node guide](https://github.com/Q512-Dev/Q512/blob/main/docs/seed-node.md)
+- [RPC reference](https://github.com/Q512-Dev/Q512/blob/main/docs/rpc.md)
+
+## Network
+- [Block explorer](https://explorer.q512.dev) and [public API](https://explorer.q512.dev/api.html)
+- [Network page](https://explorer.q512.dev/network.html)
+- [Announcement thread](https://bitcointalk.org/index.php?topic=5601806.0)
+- [X: @Q512coin](https://x.com/Q512coin)
